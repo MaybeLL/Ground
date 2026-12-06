@@ -70,14 +70,15 @@ v0.3.0 的托管沙箱路径基于 Docker + `devcontainers/cli`（见 `typescrip
    - **应对**：锁定精确依赖版本；将 Microsandbox 严格封装在单个适配器目录中，与 Docker 驱动共跑同一套 `SandboxRuntime` 端口契约测试；保留 Docker 驱动作为随时可切换的回退路径。
 2. **原生二进制包体积（~103 MB / 平台）**：若把 `microsandbox` 直接作为 Grounds 主包的强制依赖，会显著拉高基础安装体积（尤其在仅用宿主机模式或无 KVM 的机器上）。
    - **应对**：实现时评估以 `optionalDependencies` 或按需插件/驱动包方式分发，避免破坏轻量安装体验。
-3. **Microsandbox 流式接口并发误用**：本机实测发现 `execStream` 使用 `for await` 时不可与 `handle.wait()` 并发调用（会竞争消费流事件）。
-   - **应对**：适配器主路径优先采用 `execDetached` + `Job` 接口；使用 `execStream` 时固定“先消费完事件流再 `wait()`”的封装并配回归测试。
+3. **Microsandbox 流式与非交互 stdin 约束**：本机实测发现两处关键契约细节：① `execStream` 使用 `for await` 时不可与 `handle.wait()` 并发调用（会竞争消费流事件）；② `execDetached` 默认保持 stdin 管道打开，非交互 Agent（如 `pi --print`）未显式设置 `.stdinNull()` 会等待 stdin EOF 而挂起。
+   - **应对**：适配器主路径优先采用 `execDetachedWith` + `Job` 接口，非交互作业强制显式 `.stdinNull()`；使用 `execStream` 时固定“先消费完事件流再 `wait()`”的封装并配回归测试。
 
 ## 5. 实现前的必过验证关卡
 
-本决策目前处于“方向与端口边界已确认、待实现”阶段。Microsandbox 驱动在合入主线并设为默认本地驱动前，必须补齐并记录以下实测证据（不得仅凭本文档宣称可用）：
+本决策目前处于“方向与端口边界已确认、待实现”阶段。2026-12-06 已在 macOS Apple Silicon 上补齐部分关键验证（详见 [选型调研第 5.4 节](../research/agent-container-runtime-selection.md#54-microsandbox-深度可靠性实测2026-12-06macos-apple-silicon)）。Microsandbox 驱动在合入主线并设为默认本地驱动前，各项关卡状态如下（未完成项不得跳过）：
 
-1. **真实 Agent 与 HTTPS 凭据替换实测**：在 Microsandbox 内运行至少一种真实外部 Agent（如 Claude Code / Codex）以及 Pi Agent，实测宿主机侧 TLS 边界占位符替换打通真实 HTTPS 请求且 guest 内无明文密钥。
-2. **崩溃与孤儿清理实测**：在作业运行中 `SIGKILL` 宿主机 Grounds 进程，验证重启后能通过 `runtimeBootId` 与 `JobInfo` 准确识别状态（`running` / `exited` / `lost`）并可靠清理或接管，不留下僵尸 VM。
-3. **Linux KVM 实测**：在真实 Linux KVM 机器上复跑全套端口契约测试，确认与 macOS Apple Silicon 行为一致；在无 KVM 环境下确认清晰报错或按配置回退到 Docker 驱动，不静默降级。
-4. **双驱动契约一致性**：Microsandbox 驱动与 Docker 驱动通过同一组 `SandboxRuntime` 端口契约测试（含 RW/RO 挂载、非 Git 制品读写、断网隔离、兜底 PTY 介入 + 留痕、评测模式禁止写入介入）。
+1. **HTTPS TLS 边界凭据替换与防外泄（macOS 已验证）**：已在 `node:22-alpine` 实测默认 `node` `fetch()` 借自动注入的 `NODE_EXTRA_CA_CERTS` 完成允许域名 `Authorization` 头透明替换、非白名单 Header 保持占位符、向禁止域名外泄被 `403 secret_policy_denied` 拦截。**待补**：真实外部 Agent（Claude Code / Codex）对接真实模型 API 的线上冒烟实测。
+2. **真实 Pi Agent 闭环执行（macOS 已验证）**：已在 `node:22-alpine` Microsandbox 内通过 `execDetachedWith(...stdinNull())` 跑通真实 `pi 1.1.0`（`--print --mode json`）两轮工具调用闭环（耗时 499 ms，26 条 JSONL 事件，宿主机读写挂载回传一致）。
+3. **崩溃与孤儿清理（macOS 已验证）**：已实测宿主机 Worker 进程 `SIGKILL` 后 detached VM/Job 保持 `running` 且 `runtimeBootId` 一致、可只读重连并干净销毁零残留；直接 `SIGKILL` microVM 进程后如实回报 `status: "crashed"`、`job.state: "lost"` 且 `remove` 后零残留。**待补**：合入后纳入 Grounds 适配器的自动化恢复回归测试。
+4. **Linux KVM 实测（待验证）**：在真实 Linux KVM 机器上复跑全套端口契约测试，确认与 macOS Apple Silicon 行为一致；在无 KVM 环境下确认清晰报错或按配置回退到 Docker 驱动，不静默降级。
+5. **双驱动契约一致性（待实现与验证）**：Microsandbox 驱动与 Docker 驱动通过同一组 `SandboxRuntime` 端口契约测试（含 RW/RO 挂载、非 Git 制品读写、断网隔离、兜底 PTY 介入 + 留痕、评测模式禁止写入介入）。

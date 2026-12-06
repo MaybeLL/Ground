@@ -1,6 +1,6 @@
 # 本地 Agent 容器与沙箱技术选型调研
 
-日期：2026-12-04。状态：公开一手资料调研 + macOS Apple Silicon 本机对比实测（BoxLite `0.16.1` vs. Microsandbox `0.8.4`）；已支撑 [0004 决策记录](../decisions/0004-sandbox-runtime-selection.md)，本文作为选型依据与实测证据留存。依据 [项目愿景第二版](../vision.md) 与 [0003 决策记录](../decisions/0003-vision-v2-restart.md)。
+日期：2026-12-04（2026-12-06 补充 `SIGKILL` 崩溃恢复、HTTPS TLS 凭据替换与真实 Pi Agent 实测）。状态：公开一手资料调研 + macOS Apple Silicon 本机对比与深度实测；已支撑 [0004 决策记录](../decisions/0004-sandbox-runtime-selection.md)，本文作为选型依据与实测证据留存。依据 [项目愿景第二版](../vision.md) 与 [0003 决策记录](../decisions/0003-vision-v2-restart.md)。
 
 ## 1. 选型目标与评估标准
 
@@ -110,12 +110,24 @@
 - **Microsandbox `0.8.4`**：
   1. **bind mount 符号链接防护**：macOS 的 `/var/...` 经过 `/var -> /private/var` 符号链接时会被默认拒绝（报 `goes through symlink /var`），接入层必须在传入宿主路径前统一 `realpathSync` 解析规范路径（这是一项有益的安全防护）。
   2. **流式 `execStream` 与 `wait()` 的调用顺序**：使用 `for await (const ev of handle)` 消费流时，不要并发调用 `handle.wait()`，否则会竞争消费底层事件流导致尾部输出截断；应先消费完流事件（含 `ev.kind === 'exited'`）再调用 `handle.wait()`，或优先使用持久化 `execDetached` + `Job` 接口。
-  3. **尚未在本轮实测的项**：Linux KVM 环境实测、microVM 内真实运行 Claude Code / Codex / Pi Agent 并走完 HTTPS 边界凭据替换、宿主机进程 `SIGKILL` 后的孤儿 VM 清理与恢复（建议纳入正式接入前的集成测试）。
+  3. **无界面作业必须显式配置 `.stdinNull()`**（2026-12-06 实测踩坑）：`execDetached` 默认保持 stdin 管道打开，非交互 Agent（如 `pi --print`）会持续等待 stdin EOF 而挂起；对非交互作业必须显式调用 `.stdinNull()`。
+  4. **尚未在本轮实测的项**：Linux KVM 宿主机实测、真实外部商业 Agent（Claude Code / Codex）带线上模型 API 的端到端实测、以及与 Docker 驱动共跑完整 `SandboxRuntime` 端口契约测试。
 - **BoxLite `0.16.1`**：
   1. **单次启动开销偏高**：本机实测每次创建并执行均需 ~3.4–3.5s，高频短任务或批量小评测场景下吞吐明显低于 Microsandbox。
   2. **Secret 模板语法**：`Secret.headers` 模板必须严格包含一个 `{value}` 占位符。
   3. **`copyIn`/`copyOut` 限制**：官方契约禁止向挂载目录（如 `/tmp` 或 volume 路径）直接复制，需要目标落在普通容器路径上。
 
-### 5.4 选型结论
-结合本次真机实测数据，**推荐将 `Microsandbox`（`microsandbox` v0.8.x）定为 Grounds v2 本地容器/microVM 驱动的首选实现，同时保留现有 `Docker / devcontainer` 作为无 KVM 环境与 `.devcontainer.json` 仓库的稳定兜底驱动**，两者统一收敛在 `SandboxRuntime` 端口之下。
+### 5.4 Microsandbox 深度可靠性实测（2026-12-06，macOS Apple Silicon）
+
+针对 [0004 决策记录](../decisions/0004-sandbox-runtime-selection.md#5-实现前的必过验证关卡) 列出的关键未知风险，在同机对 `microsandbox@0.8.4` 补充了 3 组专项实测：
+
+| 专项实测 | 实测设计 | 实测结果 | 关键工程发现 |
+| --- | --- | --- | --- |
+| **A. 宿主机进程 `SIGKILL` 恢复与孤儿清理** | 子进程启动 `detached(true)` Microsandbox + 长运行 `execDetached` 作业后，直接 `SIGKILL` 杀掉子进程；新进程 `Sandbox.get()` 重连并只读 `attachWith(readOnly(true))`，随后 `kill()` + `destroy()` | **PASS**：重连后 `status: "running"`、`job.state: "running"`、`runtimeBootId` 一致、落盘日志 6 条不丢、只读实时收到 `TICK_1`；销毁后宿主机 `ps` 残留 0 进程、沙箱列表 0 残留 | 宿主机 CLI/Web 崩溃不会丢失正在运行的容器任务，重启后可可靠核对与续接 |
+| **B. microVM 进程 `SIGKILL` 如实判失** | 直接 `SIGKILL` 杀掉宿主机上的 `msb machine` 进程，随后新句柄核对沙箱与作业状态并 `Sandbox.remove()` | **PASS**：沙箱状态如实回报 **`"crashed"`**，作业状态如实回报 **`"lost"`**（`exitCode: null`），不误报 `running` 或 `exited(0)`；`remove` 后宿主机残留 0 进程 | 严格满足愿景“失败、未知、中断不得记成成功”的证据原则 |
+| **C. 端到端 HTTPS TLS 凭据替换与防外泄** | `node:22-alpine` 沙箱配置合成密钥（仅允许 `postman-echo.com`，仅替换 `authorization` header，开启 `requireTlsIdentity(true)`）；guest 内用默认 `node` `fetch()` 分别请求允许域名与禁止域名 `httpbin.org` | **PASS**：guest `env` 仅见 `$MSB_TEST_API_KEY`；默认 `fetch()` 请求 `postman-echo.com` 返回 `200`，`authorization` 被透明替换为真实密钥而 `x-probe-reflect` 保持占位符；向 `httpbin.org` 外泄被直接拦截返回 **`403`（`secret_policy_denied`）** | Microsandbox 自动注入 `NODE_EXTRA_CA_CERTS=/.msb/tls/ca.pem`、`SSL_CERT_FILE`、`CURL_CA_BUNDLE`、`REQUESTS_CA_BUNDLE`，Node/Rust/Python 均零配置信任 TLS 代理 |
+| **D. 真实 Pi Agent CLI `1.1.0` 闭环执行** | `node:22-alpine` 只读挂载本机 `@earendil-works/pi-coding-agent` (`1.1.0`)、读写挂载 `/workspace`、只读挂载 `/grounds-grader`，以 `execDetachedWith(...stdinNull())` 运行 `pi --print --mode json` 连接本地确定性 OpenAI-completions SSE 模拟端点完成两轮工具调用 | **PASS（启动 550 ms，两轮工具调用 499 ms，`exitCode: 0`）**：产出 26 条结构化 JSONL 轨迹事件（含 `tool_execution_start`/`end`、`agent_settled`）及 1 个 session 文件，真实 `write` 工具写入 `/workspace/result.txt` 并在宿主机读回一致 | 验证了内置 Pi Agent Judge/Worker 在 Linux arm64 microVM 内的零编译高吞吐可行性；同时暴露出非交互作业必须显式设置 `.stdinNull()` 的关键约束 |
+
+### 5.5 选型结论
+结合两轮真机实测数据，**确认将 `Microsandbox`（`microsandbox` v0.8.x）作为 Grounds v2 本地容器/microVM 驱动的首选实现，同时保留现有 `Docker / devcontainer` 作为无 KVM 环境与 `.devcontainer.json` 仓库的稳定兜底驱动**，两者统一收敛在 `SandboxRuntime` 端口之下。
 
