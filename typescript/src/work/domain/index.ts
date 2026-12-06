@@ -3,6 +3,7 @@
 // See docs/decisions/0001-target-model.md; dependency rules are enforced by
 // test/work-architecture.test.ts.
 export * from "./kernel.js";
+export * from "./environment.js";
 export * from "./definitions.js";
 export * from "./task-run.js";
 export * from "./work.js";

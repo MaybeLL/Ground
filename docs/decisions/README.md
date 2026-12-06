@@ -9,5 +9,5 @@ All decisions build on the [project vision](../vision.md). Decision status descr
 | [0002 — 通用 Agent 执行与评测：实现方案](0002-implementation-plan.md) | Accepted (second edition) | P0–P5 backbone shipped in v0.3.0; superseded in part by vision v2 gaps |
 | [0003 — 重启校准：愿景第二版与核心设计约束](0003-vision-v2-restart.md) | Accepted direction (2026-12-04) | Pending; four v2 gaps tracked in [vision.md](../vision.md#7-与现有设计及-v030-实现的差距) |
 | [0004 — 本地容器与沙箱运行时选型：Microsandbox 首选与 Docker 兜底双驱动](0004-sandbox-runtime-selection.md) | Accepted direction (2026-12-06) | Pending; macOS PoC & crash/TLS/Pi gates passed, adapter & Linux KVM pending |
-| [0005 — 模块设计：SandboxRuntime v2 与容器自主/兜底介入架构](0005-sandbox-runtime-v2-architecture.md) | Accepted design (2026-12-06) | Pending; sliced into M1-a through M1-d |
+| [0005 — 模块设计：SandboxRuntime v2 与容器自主/兜底介入架构](0005-sandbox-runtime-v2-architecture.md) | Accepted design (2026-12-06) | M1-a implemented & verified; M1-b through M1-d pending |
 | [0006 — 模块设计：通用评测与内置 Pi Agent Judge 闭环](0006-universal-eval-and-pi-judge.md) | Accepted design (2026-12-06) | Pending; sliced into M2-a through M2-d |

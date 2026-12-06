@@ -1,19 +1,26 @@
 import type {BuildSource,EnvironmentBuilder} from "../ports/environment-build.js";
-import { createDefinition, isDigest, isId, isText, publishRevision, refOf, resolveEnvironment, parseTaskContent, type Revision, type ResolvedEnvironment } from "../domain/index.js";
+import { createDefinition, isDigest, isId, isText, parseOciEnvironmentContent, publishRevision, refOf, resolveEnvironment, parseTaskContent, type DevcontainerEnvironmentContent, type NetworkPolicySpec, type OciEnvironmentContent, type Revision, type ResolvedEnvironment, type SecretSlotSpec } from "../domain/index.js";
 import type { WorkRepositories } from "../ports/index.js";
 import { fail, fromRejection, succeed, type Outcome } from "./outcome.js";
 import { once, type RequestContext } from "./requests.js";
 
-export type EnvironmentContent = {
-  format: "grounds.devcontainer/v1";
-  config: string;
-  lockfile: string | null;
-  lockfileDigest: string | null;
-  imageDigest: string;
-  build?: {commit:string;path:string;source:string};
-};
+/** Preserved alias for existing devcontainer provisioning callers until M1-c migrates them. */
+export type EnvironmentContent = DevcontainerEnvironmentContent;
 
 type Publication = {requestId:string;name:string;config:string;imageDigest:string;lockfile?:string;definitionId?:string;expectedSeq:number};
+export type OciPublication = {
+  requestId: string;
+  name: string;
+  image: string;
+  imageDigest?: string;
+  cpus?: number;
+  memoryMib?: number;
+  workdir?: string;
+  network?: NetworkPolicySpec;
+  secretSlots?: readonly SecretSlotSpec[];
+  definitionId?: string;
+  expectedSeq: number;
+};
 type Published = {environmentId:string;revisionId:string;seq:number;digest:string};
 
 
@@ -24,6 +31,48 @@ export class EnvironmentDefinitions {
 
   publish(input:Publication) {
     return this.publishRevision(input);
+  }
+
+  /** Publish an immutable `grounds.oci/v1` environment revision (no secret values allowed). */
+  publishOci(input: OciPublication): Promise<Outcome<Published>> {
+    if (!isId(input.requestId) || !isText(input.name, 256) || !Number.isSafeInteger(input.expectedSeq) || input.expectedSeq < 0) {
+      return Promise.resolve(fail("invalid", "provide a valid requestId, name and non-negative expectedSeq"));
+    }
+    const candidate: OciEnvironmentContent = {
+      format: "grounds.oci/v1",
+      image: input.image,
+      ...(input.imageDigest !== undefined ? { imageDigest: input.imageDigest } : {}),
+      ...(input.cpus !== undefined ? { cpus: input.cpus } : {}),
+      ...(input.memoryMib !== undefined ? { memoryMib: input.memoryMib } : {}),
+      ...(input.workdir !== undefined ? { workdir: input.workdir } : {}),
+      network: input.network ?? { mode: "default" },
+      ...(input.secretSlots !== undefined ? { secretSlots: input.secretSlots } : {}),
+    };
+    const validated = parseOciEnvironmentContent(candidate);
+    if (!validated.ok) return Promise.resolve(fromRejection(validated.error));
+    return once(this.ctx, {
+      requestId: input.requestId,
+      kind: "publish-oci-environment",
+      subject: { type: "environment", id: input.definitionId ?? input.requestId },
+      input: { ...input, normalized: validated.value } as unknown as import("../domain/index.js").JsonValue,
+    }, async r => {
+      const at = this.ctx.now(), id = input.definitionId ?? this.ctx.newId();
+      let definition = await r.definitions.get(id, { lock: true });
+      if (!input.definitionId) {
+        if (input.expectedSeq !== 0) return fail("invalid", "a new environment starts at sequence zero");
+        const created = createDefinition({ id, kind: "environment", name: input.name, at });
+        if (!created.ok) return fromRejection(created.error);
+        definition = created.value.state;
+        await r.definitions.create(definition);
+      }
+      if (!definition || definition.kind !== "environment") return fail("not-found", "environment definition does not exist");
+      const published = publishRevision(definition, { revisionId: this.ctx.newId(), expectedSeq: input.expectedSeq, at, content: validated.value as unknown as import("../domain/index.js").JsonValue }, this.ctx.hash);
+      if (!published.ok) return fromRejection(published.error);
+      await r.definitions.save({ ...published.value.state, name: input.name }, definition.version);
+      await r.definitions.addRevision(published.value.outcome);
+      const revision = published.value.outcome;
+      return succeed({ environmentId: id, revisionId: revision.id, seq: revision.seq, digest: revision.digest });
+    });
   }
 
   async build(input:BuildSource & {requestId:string;name:string;definitionId?:string;expectedSeq:number}):Promise<Outcome<Published>> {
