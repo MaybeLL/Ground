@@ -1,6 +1,6 @@
 # 0005 模块设计：SandboxRuntime v2 与容器自主/兜底介入架构
 
-- 状态：已接受（`M1-a` 领域/端口与 `M1-b` Microsandbox 真实驱动已在 macOS Apple Silicon 落地并验证；`M1-b` Linux KVM 复测及 `M1-c`–`M1-d` 待完成）
+- 状态：已接受（`M1-a` 领域/端口、`M1-b` Microsandbox 真实驱动与 `M1-c` Docker 驱动及双驱动路由器已在 macOS 落地并共跑契约验证；`M1-d` 应用编排/CLI 及 Linux KVM 复测待完成）
 - 日期：2026-12-06
 - 范围：细化 [0004 运行时选型](0004-sandbox-runtime-selection.md) 的工程架构，定义 `grounds.oci/v1` 环境格式、`SandboxRuntimeV2` 深端口契约、两级兜底介入与账本留痕机制、双驱动路由策略与渐进迁移路径。
 - 关联文档：[项目愿景第二版](../vision.md)、[软件设计原则](../software-design.md)、[0003 重启校准](0003-vision-v2-restart.md)、[0004 运行时选型](0004-sandbox-runtime-selection.md)、[现有沙箱端口](../../typescript/src/work/ports/sandbox-runtime.ts)、[现有沙箱聚合](../../typescript/src/work/domain/sandbox.ts)、[现有执行聚合](../../typescript/src/work/domain/agent-execution.ts)。
@@ -237,5 +237,5 @@ export interface SandboxRuntimeV2 {
 | --- | --- | --- |
 | **M1-a：领域与端口契约（已实现）** | 扩展 `EnvironmentContent`（支持 `grounds.oci/v1`）、扩展 `AgentExecution.interventions` 与 `Sandbox` 后端/隔离字段、定义 `SandboxRuntimeV2` 端口与伪内存驱动（见 [environment.ts](../../typescript/src/work/domain/environment.ts)、[sandbox-runtime-v2.ts](../../typescript/src/work/ports/sandbox-runtime-v2.ts)、[work-sandbox-v2-m1a.test.ts](../../typescript/test/work-sandbox-v2-m1a.test.ts)） | 领域不变量单测（介入留痕、`autonomy` 派生、评测与验收 `forbidden` 硬拒绝）；`work-architecture.test.ts` 依赖方向检查；双能力档案共享端口契约测试（20/20 通过） |
 | **M1-b：Microsandbox 驱动（已实现，macOS 验证通过）** | 实现 `adapters/microsandbox/`（[runtime.ts](../../typescript/src/work/adapters/microsandbox/runtime.ts)）：`ensureUp`/`realpathSync`/`fs()`/`startJob(.stdinNull())`/`inspectJob`/`streamLogs`/`attachJob`/`openInteractiveShell`/`forkMany` 与 `probeMicrosandbox`，按 `optionalDependencies`（`0.8.4`）接入 | 共享 `SandboxRuntimeV2` 端口契约测试（[work-microsandbox-runtime.test.ts](../../typescript/test/work-microsandbox-runtime.test.ts)）：macOS Apple Silicon 7/7 通过（含 RW/RO 挂载、非 Git 读写、Secret 防泄漏、`.stdinNull()` 无挂起、`forkMany` 隔离、真实 `SIGKILL` 崩溃回报 `crashed`/`lost`）；**Linux KVM 复测待补** |
-| **M1-c：Docker 驱动对齐与路由器** | 将现有 `adapters/devcontainer/` 适配到 `SandboxRuntimeV2`（补齐 `openInteractiveShell` 与统一 `LogChunk`），实现 `runtime = auto | microsandbox | docker` 路由器与显式隔离标注 | 双驱动共跑同一组 `SandboxRuntimeV2` 端口契约测试；路由回退与 `secretSlots` 拒绝降级单测 |
+| **M1-c：Docker 驱动对齐与路由器（已实现，验证通过）** | 实现 [DockerRuntimeV2Adapter](../../typescript/src/work/adapters/docker/runtime-v2.ts)（`shared-kernel`、`supportsSecretProxy: false`、非 Git 读写、持久作业与 `openInteractiveShell`、容器强杀回报 `crashed`/`lost`）与纯应用层 [RuntimeRouter](../../typescript/src/work/application/runtime-router.ts)（`auto` / `microsandbox` / `docker` 路由与防静默降级守卫） | 真实 Microsandbox + 真实 Docker + 双内存档案共跑同一套 `SandboxRuntimeV2` 端口契约测试与路由器单测（[work-runtime-router-and-docker.test.ts](../../typescript/test/work-runtime-router-and-docker.test.ts)，36/36 全通、0 skip） |
 | **M1-d：应用层编排与 CLI 入口** | 接入容器开发自主闭环、`grounds work logs`（只读游标流）、`grounds work shell`（一级容器壳）、`grounds work steer / takeover`（二级纠偏/接管） | 端到端 CLI 回归（含只读看日志不触发 `human-assisted`、写入介入触发留痕、评测批次拒绝介入、真实 Pi/Claude/Codex 冒烟） |
