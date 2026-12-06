@@ -7,7 +7,7 @@ export class ProviderTraces {
   constructor(private readonly ctx: RequestContext, private readonly capture: TraceCapturePort) {}
 
   async import(input: { requestId: string; runId: string; sessionId: string; provider: ProviderName; digest: string }, path: string): Promise<Outcome<{runId:string;trace:FrozenTrace}>> {
-    if (![input.requestId,input.runId,input.sessionId].every(isId) || !isDigest(input.digest) || !["codex","claude-code"].includes(input.provider)) return fail("invalid","expected a provider, run, external session and SHA-256 digest");
+    if (![input.requestId,input.runId,input.sessionId].every(isId) || !isDigest(input.digest) || !["codex","claude-code","pi"].includes(input.provider)) return fail("invalid","expected a provider, run, external session and SHA-256 digest");
     const request = {requestId:input.requestId,subject:{type:"task_run",id:input.runId},kind:"import-provider-trace",input};
     const prior = await this.ctx.units.run("read",r=>r.intents.findByRequest(input.requestId));
     if (prior) {

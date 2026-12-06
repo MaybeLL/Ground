@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { accessSync, constants as fsConstants, realpathSync } from "node:fs";
 import { hostname } from "node:os";
+import { posix } from "node:path";
 import type * as MicrosandboxModule from "microsandbox";
 import {
   SandboxRuntimeError,
@@ -374,6 +375,10 @@ export class MicrosandboxAdapter implements SandboxRuntimeV2 {
     const fsOps = sb.fs();
     for (const file of files) {
       try {
+        const dir = posix.dirname(file.guestPath);
+        if (dir && dir !== "/" && dir !== ".") {
+          await fsOps.mkdir(dir).catch(() => {});
+        }
         await fsOps.write(file.guestPath, file.content);
       } catch (err) {
         throw mapSdkError(err, "conflict");

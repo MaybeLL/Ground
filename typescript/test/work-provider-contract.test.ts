@@ -12,7 +12,7 @@ test("Codex JSONL maps stable call identities, output and actual termination", (
   ].flatMap(row => codexProvider.events(JSON.parse(JSON.stringify(row))));
   assert.deepEqual(events,[
     {kind:"session",sessionId:"session"},{kind:"tool-call",callId:"call",tool:"shell",input:"cat fixture.txt"},
-    {kind:"tool-result",callId:"call",output:"42",failed:false},{kind:"message",role:"assistant",text:"42"},{kind:"provider-ended",outcome:"succeeded"},
+    {kind:"tool-result",callId:"call",output:"42",failed:false},{kind:"message",role:"assistant",text:"42"},{kind:"usage",inputTokens:8},{kind:"provider-ended",outcome:"succeeded"},
   ]);
   assert.deepEqual(codexProvider.events({type:"turn.failed",error:{message:"unavailable"}}),[{kind:"error",message:"unavailable"},{kind:"provider-ended",outcome:"failed"}]);
   assert.deepEqual(codexProvider.events({type:"future-event"}),[]);

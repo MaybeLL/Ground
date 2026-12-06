@@ -1,5 +1,6 @@
 import { advance, conflict, firstInvalid, invalid, isDigest, isId, isText, isTimestamp, ok, reject, unique, type Decision, type Digest, type Id, type Result, type Timestamp, type Versioned } from "./kernel.js";
 import { isRevisionRef, type ResolvedEnvironment, type RevisionRef } from "./definitions.js";
+import type { TokenUsageSummary } from "./metrics.js";
 
 export type TaskRunStatus = "pending" | "running" | "delivered" | "failed" | "cancelled";
 export type FailureClass = "agent-output" | "agent-execution" | "infrastructure";
@@ -21,7 +22,7 @@ export interface Manifest {
 }
 
 export type TraceBlob = {digest: Digest; byteLength: number; chunkCount: number};
-export type FrozenTrace = { format: "grounds.provider-trace/v1"; provider: "claude-code" | "codex"; raw: TraceBlob; events: TraceBlob; records: number; convertedRecords: number; eventCount: number; omissions: { invalidUtf8:number; invalidJson:number; oversized:number; unknownRecords:number; unknownParts:number; unserializableParts:number } };
+export type FrozenTrace = { format: "grounds.provider-trace/v1"; provider: "claude-code" | "codex" | "pi"; raw: TraceBlob; events: TraceBlob; records: number; convertedRecords: number; eventCount: number; omissions: { invalidUtf8:number; invalidJson:number; oversized:number; unknownRecords:number; unknownParts:number; unserializableParts:number }; usage?: TokenUsageSummary };
 export interface TranscriptImport { readonly raw?: TraceBlob; readonly trace?: FrozenTrace; readonly ref: string; readonly digest: Digest; readonly coverage: "full" | "partial" | "unknown"; readonly importedAt: Timestamp }
 export interface ExternalRegistration {
   /** Issued by Grounds at registration; every submission must present it. */
@@ -194,7 +195,7 @@ export function importTranscript(run: TaskRun, command: { sessionId: Id; ref: st
   if (command.raw && (command.raw.digest!==command.digest || !Number.isSafeInteger(command.raw.byteLength) || command.raw.byteLength<0 ||
       !Number.isSafeInteger(command.raw.chunkCount) || command.raw.chunkCount<0)) return invalid("raw transcript descriptor does not match its source");
   if (command.trace && (command.trace.raw.digest !== command.digest || command.trace.format !== "grounds.provider-trace/v1" ||
-      !isDigest(command.trace.events.digest) || !["claude-code","codex"].includes(command.trace.provider))) return invalid("transcript descriptor does not match its raw source");
+      !isDigest(command.trace.events.digest) || !["claude-code","codex","pi"].includes(command.trace.provider))) return invalid("transcript descriptor does not match its raw source");
   const matches = run.worker.registration.transcripts.filter(t => t.digest === command.digest);
   const existing = matches.find(t => t.trace) ?? matches.find(t=>t.raw) ?? matches[0];
   if (existing?.trace && command.trace && (existing.trace.events.digest !== command.trace.events.digest || existing.trace.provider !== command.trace.provider)) return conflict("these bytes already have a different frozen interpretation");

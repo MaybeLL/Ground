@@ -1,9 +1,50 @@
-import type { JsonValue } from "../../domain/index.js";
+import type { JsonValue, UsageEventData } from "../../domain/index.js";
 import type { AgentProvider, ProviderEvent, ProviderName } from "../../ports/index.js";
+import { piProvider } from "./pi.js";
 
 type ObjectValue = { [key: string]: JsonValue };
 const object = (v: JsonValue | undefined): ObjectValue | undefined => v !== null && typeof v === "object" && !Array.isArray(v) ? v : undefined;
+const num = (v: JsonValue | undefined): number | undefined => typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
 const capabilities = { resume: false, verifiableStop: false, events: "partial" } as const;
+
+function parseCodexUsage(row: ObjectValue): UsageEventData | undefined {
+  const usage = object(row.usage);
+  if (!usage) return undefined;
+  const inputTokens = num(usage.input_tokens);
+  const outputTokens = num(usage.output_tokens);
+  const cacheReadTokens = num(usage.cached_input_tokens);
+  const totalTokens = num(usage.total_tokens);
+  if (inputTokens === undefined && outputTokens === undefined && cacheReadTokens === undefined && totalTokens === undefined) return undefined;
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+  };
+}
+
+function parseClaudeUsage(row: ObjectValue): UsageEventData | undefined {
+  const usage = object(row.usage);
+  const inputTokens = num(usage?.input_tokens);
+  const outputTokens = num(usage?.output_tokens);
+  const cacheReadTokens = num(usage?.cache_read_input_tokens);
+  const cacheWriteTokens = num(usage?.cache_creation_input_tokens);
+  const totalTokens = num(usage?.total_tokens);
+  const costUsd = num(row.total_cost_usd) ?? num(row.cost_usd);
+  const model = typeof row.model === "string" && row.model.length > 0 ? row.model : undefined;
+  if (inputTokens === undefined && outputTokens === undefined && cacheReadTokens === undefined && cacheWriteTokens === undefined && totalTokens === undefined && costUsd === undefined) {
+    return undefined;
+  }
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(costUsd !== undefined ? { costUsd } : {}),
+    ...(model !== undefined ? { model } : {}),
+  };
+}
 
 export const codexProvider: AgentProvider = {
   name: "codex", capabilities,
@@ -18,7 +59,10 @@ export const codexProvider: AgentProvider = {
     const row = object(value);
     if (!row) return [];
     if (row.type === "thread.started" && typeof row.thread_id === "string") return [{kind:"session",sessionId:row.thread_id}];
-    if (row.type === "turn.completed") return [{kind:"provider-ended",outcome:"succeeded"}];
+    if (row.type === "turn.completed") {
+      const usage = parseCodexUsage(row);
+      return [...(usage ? [{ kind: "usage" as const, ...usage }] : []), { kind: "provider-ended", outcome: "succeeded" }];
+    }
     if (row.type === "turn.failed" || row.type === "error") {
       const message = object(row.error)?.message ?? row.message;
       const events: ProviderEvent[] = typeof message === "string" ? [{kind:"error",message}] : [];
@@ -66,6 +110,8 @@ export const claudeCodeProvider: AgentProvider = {
       const failed = row.is_error === true || (typeof row.subtype === "string" && row.subtype.startsWith("error"));
       if (!failed && row.subtype !== "success") return [];
       const events: ProviderEvent[] = [];
+      const usage = parseClaudeUsage(row);
+      if (usage) events.push({ kind: "usage", ...usage });
       if (failed && typeof row.result === "string") events.push({kind:"error",message:row.result});
       events.push({kind:"provider-ended",outcome:failed ? "failed" : "succeeded"});
       return events;
@@ -88,4 +134,5 @@ export const claudeCodeProvider: AgentProvider = {
   },
 };
 
-export const commandLineProviders: Record<ProviderName,AgentProvider> = {codex:codexProvider,"claude-code":claudeCodeProvider};
+export { piProvider, piTextJudgeCommand } from "./pi.js";
+export const commandLineProviders: Record<ProviderName,AgentProvider> = {codex:codexProvider,"claude-code":claudeCodeProvider,pi:piProvider};

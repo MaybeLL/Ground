@@ -18,7 +18,7 @@ import { ManagedWorkspaces } from "./workspace.js";
 import { DevcontainerRuntime } from "./runtime.js";
 import { Readable } from "node:stream";
 
-const providerKeys = {codex:["CODEX_API_KEY","OPENAI_API_KEY"],"claude-code":["ANTHROPIC_API_KEY","CLAUDE_CODE_OAUTH_TOKEN"]};
+const providerKeys = {codex:["CODEX_API_KEY","OPENAI_API_KEY"],"claude-code":["ANTHROPIC_API_KEY","CLAUDE_CODE_OAUTH_TOKEN"],pi:["OPENAI_API_KEY","ANTHROPIC_API_KEY","GEMINI_API_KEY","GOOGLE_API_KEY"]};
 const gitEnvironment = (cwd:string) => ["GIT_CONFIG_COUNT=1","GIT_CONFIG_KEY_0=safe.directory","GIT_CONFIG_VALUE_0="+cwd];
 const sourceOf = (bytes:Buffer) => ({digest:"sha256:"+createHash("sha256").update(bytes).digest("hex"),byteLength:bytes.length,open:async function*(){yield bytes;}});
 

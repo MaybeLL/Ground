@@ -1,11 +1,12 @@
-import type { Capabilities, JsonValue } from "../domain/index.js";
+import type { Capabilities, JsonValue, UsageEventData } from "../domain/index.js";
 
-export type ProviderName = "claude-code" | "codex";
+export type ProviderName = "claude-code" | "codex" | "pi";
 export type ProviderEvent =
   | { kind: "session"; sessionId: string }
   | { kind: "message"; role: "assistant"; text: string }
   | { kind: "tool-call"; callId: string; tool: string; input?: JsonValue }
   | { kind: "tool-result"; callId: string; output?: JsonValue; failed?: boolean }
+  | ({ kind: "usage" } & UsageEventData)
   | { kind: "error"; message: string }
   | { kind: "provider-ended"; outcome: "succeeded" | "failed" };
 

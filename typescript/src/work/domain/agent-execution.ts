@@ -1,5 +1,6 @@
 import { advance, conflict, firstInvalid, invalid, isDigest, isId, isText, isTimestamp, ok, reject, type Decision, type Digest, type Id, type Result, type Timestamp, type Versioned } from "./kernel.js";
 import { isRevisionRef, type RevisionRef } from "./definitions.js";
+import { metricsViolations, type ExecutionMetrics } from "./metrics.js";
 
 /** What a provider declares it can do; the application checks this before relying on a capability. */
 export interface Capabilities { readonly resume: boolean; readonly verifiableStop: boolean; readonly events: "full" | "partial" | "none" }
@@ -52,6 +53,8 @@ export interface AgentExecution extends Versioned {
   readonly lateRecords: readonly ExecutionLate[];
   /** Append-only audit trail of write/interactive human interventions (dev mode only). */
   readonly interventions?: readonly InterventionRecord[];
+  /** Normalized wall-clock duration and token/cost summary once observed. */
+  readonly metrics?: ExecutionMetrics;
   readonly createdAt: Timestamp;
   readonly terminalAt?: Timestamp;
 }
@@ -71,7 +74,8 @@ export type ExecutionEvent =
   | { readonly type: "protocol-stage"; readonly executionId: Id; readonly stage: ProtocolStage; readonly at: Timestamp }
   | { readonly type: "late-record"; readonly executionId: Id; readonly kind: ExecutionLate["kind"]; readonly at: Timestamp }
   | { readonly type: "intervention-started"; readonly executionId: Id; readonly interventionId: Id; readonly kind: InterventionKind; readonly at: Timestamp }
-  | { readonly type: "intervention-ended"; readonly executionId: Id; readonly interventionId: Id; readonly at: Timestamp };
+  | { readonly type: "intervention-ended"; readonly executionId: Id; readonly interventionId: Id; readonly at: Timestamp }
+  | { readonly type: "metrics-recorded"; readonly executionId: Id; readonly at: Timestamp };
 
 type Step = Result<Decision<AgentExecution, ExecutionEvent, "applied" | "late" | "already-terminal">>;
 const terminalStages: readonly ExecutionStage[] = ["succeeded", "failed", "interrupted", "cancelled"];
@@ -338,6 +342,14 @@ export function endIntervention(e: AgentExecution, command: { id: Id; at: Timest
   );
 }
 
+/** Record normalized duration and token/cost metrics observed for an execution. */
+export function recordExecutionMetrics(e: AgentExecution, command: { metrics: ExecutionMetrics; at: Timestamp }): Step {
+  if (!isTimestamp(command.at)) return invalid("at is required");
+  const bad = metricsViolations(command.metrics);
+  if (bad.length > 0) return invalid(bad[0]!);
+  return advance(e, { metrics: command.metrics }, [{ type: "metrics-recorded", executionId: e.id, at: command.at }], "applied");
+}
+
 export function executionViolations(e: AgentExecution): string[] {
   const problems: string[] = [];
   const terminal = isExecutionTerminal(e);
@@ -364,6 +376,9 @@ export function executionViolations(e: AgentExecution): string[] {
       }
       seen.add(item.id);
     }
+  }
+  if (e.metrics !== undefined) {
+    problems.push(...metricsViolations(e.metrics));
   }
   return problems;
 }

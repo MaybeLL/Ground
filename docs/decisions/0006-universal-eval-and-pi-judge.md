@@ -1,6 +1,6 @@
 # 0006 模块设计：通用评测与内置 Pi Agent Judge 闭环
 
-- 状态：已接受（数据模型扩展、Pi Provider / Judge 边界、声明式题集导入与跨批次对比契约已确认；代码实现待按阶段交付）
+- 状态：已接受（`M2-a` `pi` Provider 与三家用量采集已落地并验证；`M2-b`–`M2-d` 待实现）
 - 日期：2026-12-06
 - 范围：解决 [愿景第二版](../vision.md) 中“通用 Agent 评测与 Coding 开发并重、直接建集/导入、内置轻量 Pi Agent Judge、质量与耗时/Token 统一对照”的设计缺口，在复用 v0.3.0 既有评测与制品骨架的前提下补齐闭环。
 - 关联文档：[项目愿景第二版](../vision.md)、[软件设计原则](../software-design.md)、[0003 重启校准](0003-vision-v2-restart.md)、[0005 SandboxRuntime v2 架构](0005-sandbox-runtime-v2-architecture.md)、[现有任务与标尺定义](../../typescript/src/work/domain/definitions.ts)、[现有评测集用例](../../typescript/src/work/application/evaluation-suites.ts)、[现有评分器定义](../../typescript/src/work/application/rule-definitions.ts)、[现有实验汇总](../../typescript/src/work/application/experiment-results.ts)、[现有 Provider 端口](../../typescript/src/work/ports/agent-provider.ts)。
@@ -179,7 +179,7 @@ export interface ExecutionMetrics {
 
 | 切片 | 内容 | 必过验证 |
 | --- | --- | --- |
-| **M2-a：`pi` Provider 与用量采集** | 新增 `adapters/providers/pi.ts`、扩展 `ProviderEvent("usage")` 与 `ExecutionMetrics`，补齐 `claude-code` / `codex` / `pi` 三家用量解码器与契约夹具 | 三个 Provider 的轨迹+用量契约测试（含缺失用量时 `unavailable` 不填 0）；Microsandbox 内 `pi` 集成测试 |
+| **M2-a：`pi` Provider 与用量采集（已实现，验证通过）** | 新增 [pi.ts](../../typescript/src/work/adapters/providers/pi.ts) 与 [metrics.ts](../../typescript/src/work/domain/metrics.ts)，扩展 `ProviderEvent("usage")`、`FrozenTrace.usage` 与 `AgentExecution.metrics`，补齐 `claude-code` / `codex` / `pi` 三家用量解码与 `ProviderTraceCapture` 聚合 | 三个 Provider 轨迹+用量契约测试（[work-provider-contract.test.ts](../../typescript/test/work-provider-contract.test.ts)、[work-provider-pi-and-metrics.test.ts](../../typescript/test/work-provider-pi-and-metrics.test.ts)，含缺失用量 `unavailable` 不填 0 与真实 Microsandbox 内 `pi 1.1.0` 集成测试，15/15 通过） |
 | **M2-b：通用交付与双源评测集导入** | 扩展 `OutputSlot.capture`（`final-message` 自动冻结 `answer.md`）；升级 `EvaluationSuites` 支持 `origin: "direct"` 与 `grounds suite import`（JSON/YAML） | 混合 `coding` + `working` 题集导入回归测试；幂等重放测试；非 Git 问答全流程不触碰 Git 归档验证 |
 | **M2-c：内置 Pi Agent Judge 两档运行** | 落地 `builtin-pi-judge` 编排：容器只读档（`--tools read,grep,find,ls` + 只读挂载）与无工具纯文本档（`--no-tools`），结构化裁决校验与 Judge 元数据/用量冻结 | 两档隔离测试（验证只读档无法改写工作区、无工具档无工具执行、畸形输出记 `indeterminate`、评测模式禁介入） |
 | **M2-d：跨批次对比与资源汇总** | 实现 `ExperimentComparison` 与 `grounds experiment compare`（可比性校验、质量分布、耗时 P50/P95、Token 均值+覆盖率、逐题 diff 下钻） | 同题集多批次对比回归测试（含故意混入不同 `suiteRevisionId` / `repeatCount` 触发不可比告警、缺失用量分母正确性） |

@@ -186,14 +186,14 @@ async function work(args: ParsedArgs, action: string, app: WorkApplication, deps
     }
     case "define-agent": {
       const provider=need(args,"provider");
-      if (provider!=="codex" && provider!=="claude-code") throw validation("provider","expected codex or claude-code");
+      if (provider!=="codex" && provider!=="claude-code" && provider!=="pi") throw validation("provider","expected codex, claude-code or pi");
       const definitionId=text(args,"agent");
       return unwrap(await app.agents.publish({requestId:requestId(args),name:need(args,"name"),provider,...(raw(args,"model")!==undefined?{model:need(args,"model")} : {}),
         ...(definitionId?{definitionId}:{}),expectedSeq:definitionId || raw(args,"expected-seq")!==undefined ? integer(args,"expected-seq") : 0}));
     }
     case "import-trace": {
       const provider = need(args,"provider");
-      if (provider !== "codex" && provider !== "claude-code") throw validation("provider","expected codex or claude-code");
+      if (provider !== "codex" && provider !== "claude-code" && provider !== "pi") throw validation("provider","expected codex, claude-code or pi");
       return unwrap(await app.traces.import({requestId:requestId(args),runId:need(args,"run"),sessionId:need(args,"session"),digest:need(args,"digest"),provider},resolve(deps.cwd,need(args,"file"))));
     }
     case "trace": {
@@ -463,9 +463,9 @@ export const workHelp = (): string => [
   "grounds suite show --suite ID --revision N | suite list | suite measure --suite ID --revision N --case KEY [--binding KEY] --run RUN --delivery ID [--repo PATH]",
   "grounds task create [--kind coding|working] [--materials FILE] [--required-output KEY... --optional-output KEY...] --title TEXT --criterion TEXT... [--context TEXT] [--environment ID] [--repo-remote URL --baseline REF]",
   "grounds task revise --task ID --expected-seq N --title TEXT --criterion [ID: ]TEXT... | task show --task ID [--revision N] | task list",
-  "grounds work define-agent --name NAME --provider codex|claude-code [--model MODEL] [--agent ID --expected-seq N]",
+  "grounds work define-agent --name NAME --provider codex|claude-code|pi [--model MODEL] [--agent ID --expected-seq N]",
   "grounds work start --task ID --mode managed --agent ID [--agent-revision REV --repo PATH] | work managed-status|resume-managed --run RUN",
-  "grounds work import-trace --run RUN --session SESSION --provider codex|claude-code --file FILE --digest SHA256 | work trace --run RUN --digest SHA256 --stream raw|events --chunk N",
+  "grounds work import-trace --run RUN --session SESSION --provider codex|claude-code|pi --file FILE --digest SHA256 | work trace --run RUN --digest SHA256 --stream raw|events --chunk N",
   "grounds work prepare-sandbox --run RUN [--repo PATH] | work reconcile-sandbox --run RUN | work pause-sandbox|release-sandbox --run RUN",
   "grounds work define-environment --name NAME --devcontainer FILE --image-digest SHA256 [--lockfile FILE] [--environment ID --expected-seq N] | work environment --environment ID --revision N",
   "grounds work define-oci-environment --name NAME --image REF [--image-digest SHA256 --cpus N --memory-mib N --workdir PATH --network default|disabled|allowlist --allow-host HOST... --secret-slots FILE] | work runtime-select --environment ID --revision N [--runtime auto|microsandbox|docker]",
