@@ -6,14 +6,14 @@ import { commandList } from "../application/rule-definitions.js";
 import { resolve } from "node:path";
 import { DomainError, validation } from "../../errors.js";
 import type { ParsedArgs } from "../../cli.js";
-import { isId, type CriterionVerdict, type Grade, type ProtocolStage } from "../domain/index.js";
+import { interventionKinds, isId, type CriterionVerdict, type Grade, type InterventionKind, type NetworkPolicySpec, type ProtocolStage, type RuntimePolicy, type SecretSlotSpec } from "../domain/index.js";
 import type { Outcome, WorkApplication } from "../application/index.js";
 
 export const WORK_GROUPS = ["task", "work", "grade", "suite", "experiment"] as const;
 export const WORK_WRITE_ACTIONS = new Set([
   "experiment:define", "experiment:launch", "experiment:resume", "experiment:cancel", "experiment:regrade",
   "grade:start-managed","grade:define-agent","grade:measure", "grade:resume-test","grade:resume-evaluator", "grade:define-test", "grade:define-rule", "suite:publish", "suite:measure",
-  "work:resume-managed", "work:define-agent", "work:import-trace", "work:prepare-sandbox", "work:pause-sandbox", "work:release-sandbox", "work:build-environment", "work:define-environment", "task:create", "task:revise",
+  "work:resume-managed", "work:define-agent", "work:import-trace", "work:prepare-sandbox", "work:pause-sandbox", "work:release-sandbox", "work:build-environment", "work:define-environment", "work:define-oci-environment", "work:intervene", "work:end-intervention", "work:steer", "task:create", "task:revise",
   "work:save-artifact", "work:submit-artifacts", "work:start", "work:start-run", "work:continue", "work:branch", "work:select", "work:close", "work:register", "work:transcript", "work:deliver", "work:repair", "work:stop", "work:cancel",
   "grade:request", "grade:register", "grade:stage", "grade:command", "grade:submit", "grade:stop", "grade:cancel",
 ]);
@@ -222,6 +222,71 @@ async function work(args: ParsedArgs, action: string, app: WorkApplication, deps
         imageDigest: need(args,"image-digest"), ...(raw(args,"lockfile") !== undefined ? { lockfile: read("lockfile") } : {}),
         ...(id ? { definitionId: id } : {}), expectedSeq: id || raw(args,"expected-seq") !== undefined ? integer(args,"expected-seq") : 0 }));
     }
+    case "define-oci-environment": {
+      const id = text(args, "environment");
+      const netMode = text(args, "network") ?? "default";
+      let network: NetworkPolicySpec;
+      if (netMode === "default" || netMode === "disabled") network = { mode: netMode };
+      else if (netMode === "allowlist") network = { mode: "allowlist", allowHosts: many(args, "allow-host") };
+      else throw validation("network", "must be default, disabled or allowlist");
+      let secretSlots: SecretSlotSpec[] | undefined;
+      if (raw(args, "secret-slots") !== undefined) {
+        try { secretSlots = JSON.parse(deps.readFile(need(args, "secret-slots"))) as SecretSlotSpec[]; }
+        catch { throw validation("secret-slots", "expected a readable JSON list of secret slot specs"); }
+      }
+      return unwrap(await app.environments.publishOci({
+        requestId: requestId(args),
+        name: need(args, "name"),
+        image: need(args, "image"),
+        ...(raw(args, "image-digest") !== undefined ? { imageDigest: need(args, "image-digest") } : {}),
+        ...(raw(args, "cpus") !== undefined ? { cpus: integer(args, "cpus") } : {}),
+        ...(raw(args, "memory-mib") !== undefined ? { memoryMib: integer(args, "memory-mib") } : {}),
+        ...(raw(args, "workdir") !== undefined ? { workdir: need(args, "workdir") } : {}),
+        network,
+        ...(secretSlots !== undefined ? { secretSlots } : {}),
+        ...(id ? { definitionId: id } : {}),
+        expectedSeq: id || raw(args, "expected-seq") !== undefined ? integer(args, "expected-seq") : 0,
+      }));
+    }
+    case "runtime-select": {
+      if (!app.intervention) throw validation("action", "runtime router is unavailable");
+      const policy = (text(args, "runtime") ?? "auto") as RuntimePolicy;
+      if (policy !== "auto" && policy !== "microsandbox" && policy !== "docker") throw validation("runtime", "must be auto, microsandbox or docker");
+      return unwrap(await app.intervention.selectRuntime({ environmentId: need(args, "environment"), revisionSeq: integer(args, "revision"), policy }));
+    }
+    case "interventions": {
+      if (!app.intervention) throw validation("action", "intervention service is unavailable");
+      return unwrap(await app.intervention.inspect(need(args, "run")));
+    }
+    case "intervene": {
+      if (!app.intervention) throw validation("action", "intervention service is unavailable");
+      const kind = need(args, "kind") as InterventionKind;
+      if (!interventionKinds.includes(kind)) throw validation("kind", `must be one of: ${interventionKinds.join(", ")}`);
+      return unwrap(await app.intervention.begin({
+        requestId: requestId(args),
+        runId: need(args, "run"),
+        kind,
+        actor: text(args, "actor") ?? "cli",
+        ...(text(args, "reason") !== undefined ? { reason: text(args, "reason")! } : {}),
+      }));
+    }
+    case "end-intervention": {
+      if (!app.intervention) throw validation("action", "intervention service is unavailable");
+      return unwrap(await app.intervention.end({
+        requestId: requestId(args),
+        runId: need(args, "run"),
+        interventionId: need(args, "intervention"),
+      }));
+    }
+    case "steer": {
+      if (!app.intervention) throw validation("action", "intervention service is unavailable");
+      return unwrap(await app.intervention.steer({
+        requestId: requestId(args),
+        runId: need(args, "run"),
+        actor: text(args, "actor") ?? "cli",
+        instruction: need(args, "instruction"),
+      }));
+    }
     case "environment": return unwrap(await app.environments.show(need(args,"environment"), integer(args,"revision")));
     case "start-run": {
       const options=["task","mode","agent","agent-revision","repo","environment-revision","revision-id","refines","sandbox","retention","operation-id","cwd","json","config"];
@@ -403,6 +468,8 @@ export const workHelp = (): string => [
   "grounds work import-trace --run RUN --session SESSION --provider codex|claude-code --file FILE --digest SHA256 | work trace --run RUN --digest SHA256 --stream raw|events --chunk N",
   "grounds work prepare-sandbox --run RUN [--repo PATH] | work reconcile-sandbox --run RUN | work pause-sandbox|release-sandbox --run RUN",
   "grounds work define-environment --name NAME --devcontainer FILE --image-digest SHA256 [--lockfile FILE] [--environment ID --expected-seq N] | work environment --environment ID --revision N",
+  "grounds work define-oci-environment --name NAME --image REF [--image-digest SHA256 --cpus N --memory-mib N --workdir PATH --network default|disabled|allowlist --allow-host HOST... --secret-slots FILE] | work runtime-select --environment ID --revision N [--runtime auto|microsandbox|docker]",
+  "grounds work interventions --run RUN | work intervene --run RUN --kind container-shell|stop-and-steer|agent-takeover [--actor cli|web-ui --reason TEXT] | work end-intervention --run RUN --intervention ID | work steer --run RUN --instruction TEXT",
   "grounds work sandbox-context --run RUN --session SESSION (resolve the host workspace and devcontainer exec argv prefix)",
   "grounds work host-capacity [--slots N] (shared local worker and evaluator Agent slots; default 20)",
   "grounds work build-environment --name NAME --repo PATH --commit FULL_OID [--devcontainer REPO_RELATIVE_PATH] [--environment ID --expected-seq N]",

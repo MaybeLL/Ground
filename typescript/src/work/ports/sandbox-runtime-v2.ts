@@ -1,5 +1,7 @@
-import type { AnyEnvironmentContent, IsolationLevel, RuntimeBackend, SecretSlotSpec } from "../domain/index.js";
+import type { AnyEnvironmentContent, IsolationLevel, RuntimeBackend, RuntimePolicy, SecretSlotSpec } from "../domain/index.js";
 import type { RuntimeOwner } from "./sandbox-runtime.js";
+
+export type { RuntimePolicy };
 
 /**
  * Deep sandbox runtime contract for Grounds v2 (ADR 0005).
@@ -12,8 +14,6 @@ import type { RuntimeOwner } from "./sandbox-runtime.js";
  *   3. Non-Git file I/O alongside RW/RO mounts (`writeFiles`/`readFiles`)
  *   4. Durable job observation & on-demand PTY intervention (`startJob`/`attachJob`/`openInteractiveShell`)
  */
-
-export type RuntimePolicy = "auto" | RuntimeBackend;
 
 export type SandboxRuntimeErrorCode =
   | "ownership-mismatch"

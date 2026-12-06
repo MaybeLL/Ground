@@ -2,6 +2,8 @@ import { invalid, isDigest, isId, isText, ok, unique, type Result } from "./kern
 
 /** Runtime backend family that provisions and owns a sandbox instance. */
 export type RuntimeBackend = "microsandbox" | "docker";
+/** Caller routing policy: auto prefers microsandbox with explicit fallback rules. */
+export type RuntimePolicy = "auto" | RuntimeBackend;
 /** Isolation boundary provided by a runtime backend; never silently downgraded. */
 export type IsolationLevel = "microvm" | "shared-kernel";
 

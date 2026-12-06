@@ -16,6 +16,8 @@ export interface WorkApplication {
   readonly agents: import("./agent-definitions.js").AgentDefinitions;
   readonly rules: import("./rule-definitions.js").RuleDefinitions;
   readonly environments: import("./environment-definitions.js").EnvironmentDefinitions;
+  readonly runtimeRouter?: import("./runtime-router.js").RuntimeRouter;
+  readonly intervention?: import("./container-intervention.js").ContainerIntervention;
   readonly lifecycle: import("./sandbox-lifecycle.js").SandboxLifecycle;
   readonly sandboxes: import("./sandbox-provisioning.js").SandboxProvisioning;
   readonly suites: import("./evaluation-suites.js").EvaluationSuites;

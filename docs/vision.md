@@ -62,7 +62,7 @@
 | 差距 | 目标方向 | 状态 |
 | --- | --- | --- |
 | 交付、归档与评测材料强绑 Git 仓库和远端标签 | 泛化为通用任务与交付物模型，使代码、问答、知识检索、文档同等成为一等公民，非代码任务不依赖 Git 归档 | 底层已有 `working` 制品骨架，完整直导与 `final-message` 设计已定（[0006](decisions/0006-universal-eval-and-pi-judge.md)），待实现 |
-| 托管容器执行仅支持无界面一次性运行，且日常开发曾以宿主机为主路径 | 升级为本地容器优先的开发闭环：默认两端参与无需频繁介入，同时提供可控、可留痕的容器与 Agent 介入能力 | 选型与模块设计已定（[0004](decisions/0004-sandbox-runtime-selection.md)、[0005](decisions/0005-sandbox-runtime-v2-architecture.md)），待实现 |
+| 托管容器执行仅支持无界面一次性运行，且日常开发曾以宿主机为主路径 | 升级为本地容器优先的开发闭环：默认两端参与无需频繁介入，同时提供可控、可留痕的容器与 Agent 介入能力 | 模块 1（`M1-a`–`M1-d`）已落地 macOS 验证（[0005](decisions/0005-sandbox-runtime-v2-architecture.md)）；Linux KVM 与旧驱动切换待收口 |
 | 评测偏重代码历史沉淀，缺少开箱可用的内置 Agent Judge 与通用评测闭环 | 补齐直接建集/导入、内置轻量 Agent Judge（如 Pi Agent）、以及面向代码与通用任务的质量/耗时/Token 统一对照体验 | 模块设计已定（[0006](decisions/0006-universal-eval-and-pi-judge.md)），待实现 |
 | 缺少面向人的本地 Web 工作台 | 建设与 CLI 同源的本地 Web 页面（`grounds ui`），承载多容器看板、介入入口、契约与验收裁决、评测对比视图 | 愿景已确认，待设计与实现 |
 | 历史设计文档（0001 目标模型、0002 实现方案）仍以第一版愿景与纯代码路径为主线 | 以本文与 [0003 决策记录](decisions/0003-vision-v2-restart.md) 为前提，后续针对上述四项差距形成增量设计与实施计划 | 待增量修订 |

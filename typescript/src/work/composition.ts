@@ -6,7 +6,9 @@ import {ManagedEvaluators} from "./application/managed-evaluators.js";
 import { createHash } from "node:crypto";
 import { newUUIDv7 } from "../identity.js";
 import type { SQLStore } from "../sql-store.js";
-import { GitTagArchive, GitWorktrees, SqlWorkUnitOfWork } from "./adapters/index.js";
+import { DockerRuntimeV2Adapter, GitTagArchive, GitWorktrees, MicrosandboxAdapter, probeDocker, probeMicrosandbox, SqlWorkUnitOfWork } from "./adapters/index.js";
+import { ContainerIntervention } from "./application/container-intervention.js";
+import { RuntimeRouter } from "./application/runtime-router.js";
 import { DurableSandboxLauncher } from "./adapters/devcontainer/launch.js";
 import {DevcontainerBuilds} from "./adapters/devcontainer/build.js";
 import { pinnedConfig } from "./adapters/devcontainer/config.js";
@@ -77,5 +79,10 @@ export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedT
     process:new ContainerTestProcess(runtime,workspaces,new EvaluatorWorkspaces(workspaces,archive,artifacts.streams.bind(artifacts)))});
   const experiments = new ExperimentPlans({...context,repairs,source:archive});
   const members = new ExperimentMembers(context,agents,new ExperimentGrading(context,archive,repairs));
-  return { evaluators,artifacts,experiments,members,experimentResults:new ExperimentResults(context),tests,testDriver,workers,driver,agents, traces:new ProviderTraces(context,new ProviderTraceCapture()), lifecycle, sandboxes, environments, rules, suites, repairs, tasks: new TaskDefinitions(shared), exec, grading: new Grading(shared), delivery };
+  const runtimeRouter = new RuntimeRouter([
+    { backend: "microsandbox", runtime: new MicrosandboxAdapter(), probe: probeMicrosandbox },
+    { backend: "docker", runtime: new DockerRuntimeV2Adapter(), probe: () => probeDocker() },
+  ]);
+  const intervention = new ContainerIntervention({ ctx: context, router: runtimeRouter, ledgerId });
+  return { evaluators,artifacts,experiments,members,experimentResults:new ExperimentResults(context),tests,testDriver,workers,driver,agents, traces:new ProviderTraces(context,new ProviderTraceCapture()), lifecycle, sandboxes, environments, runtimeRouter, intervention, rules, suites, repairs, tasks: new TaskDefinitions(shared), exec, grading: new Grading(shared), delivery };
 }
