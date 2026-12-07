@@ -68,7 +68,7 @@ export class Grading {
     if (!snapshot.ok) return snapshot;
     const checked=snapshot.value ?? new Map<string,TraceBlob>();
     try {
-      for (const ref of checked.values()) await this.deps.units.verifyEvidence(ref);
+      for (const ref of checked.values()) await this.deps.units.verifyBlob(ref);
     } catch (error) {
       if (error instanceof StorageFailure && error.reason==="integrity") return fail("unavailable","archived transcript evidence is incomplete");
       throw error;

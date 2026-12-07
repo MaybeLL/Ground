@@ -2,16 +2,16 @@ import {portableArtifactPaths} from "../domain/managed-delivery.js";
 import {TestTargetFault} from "../ports/index.js";
 import {digestOf,isId,isTerminal,parseTaskContent,type DeliveryItem,type Hasher,type TaskRun} from "../domain/index.js";
 import {StorageFailure} from "../ports/index.js";
-import type {EvidenceRef,EvidenceSource,WorkRepositories} from "../ports/index.js";
+import type {BlobRef,BlobSource,WorkRepositories} from "../ports/index.js";
 import {fail,succeed} from "./outcome.js";
 import {once,type RequestContext} from "./requests.js";
 
 export type SavedArtifact = {
   id:string; runId:string; slot:string; receipt:string; sessionId?:string; executionId?:string;
-  files:{path:string;content:EvidenceRef}[];
+  files:{path:string;content:BlobRef}[];
 };
-export type ArtifactSource = EvidenceSource;
-export type InputFile = {path:string;source:EvidenceSource};
+export type ArtifactSource = BlobSource;
+export type InputFile = {path:string;source:BlobSource};
 
 function matchesReceipt(saved:SavedArtifact,runId:string,receipt:string,hash:Hasher) {
   if (saved.runId!==runId || saved.receipt!==receipt) return false;
@@ -40,7 +40,7 @@ export async function archiveFiles(r:WorkRepositories,ctx:RequestContext,owner:{
   const digest=digestOf({runId:owner.runId,slot:owner.slot,files:described},ctx.hash);
   if (!digest.ok) throw new Error(digest.error.message);
   const stored:SavedArtifact["files"]=[];
-  for (const {path,source} of ordered) stored.push({path,content:await r.evidence.put(source)});
+  for (const {path,source} of ordered) stored.push({path,content:await r.blobs.put(source)});
   return {...owner,receipt:"artifact:"+digest.value,files:stored};
 }
 
@@ -60,9 +60,9 @@ export async function verifiedArtifact(r:WorkRepositories,runId:string,id:string
   if (!saved || !matchesReceipt(saved,runId,receipt,hash)) return;
   try {
     for (const file of saved.files) {
-      const actual=await r.evidence.describe(file.content.digest);
+      const actual=await r.blobs.describe(file.content.digest);
       if (!actual || actual.byteLength!==file.content.byteLength || actual.chunkCount!==file.content.chunkCount) return;
-      await r.evidence.verify(file.content.digest);
+      await r.blobs.verify(file.content.digest);
     }
   } catch(error) {if(error instanceof StorageFailure && error.reason==="integrity") return; throw error;}
   return saved;
@@ -104,7 +104,7 @@ export class Artifacts {
     return saved.files.map(({path,content})=>({path,source:{digest:content.digest,byteLength:content.byteLength,
       async *open(){
         for (let i=0;i<content.chunkCount;i++) {
-          const chunk=await units.run("read",r=>r.evidence.chunk(content.digest,i));
+          const chunk=await units.run("read",r=>r.blobs.chunk(content.digest,i));
           if (!chunk) throw new TestTargetFault("archived artifact chunk is missing");
           yield chunk;
         }
@@ -116,7 +116,7 @@ export class Artifacts {
       const saved = await readArtifact(r,id);
       const ref = saved?.runId === runId && saved.files.find(file=>file.path===path)?.content;
       if (!ref || !Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal >= ref.chunkCount) return fail("not-found","artifact file or chunk is missing");
-      const data = await r.evidence.chunk(ref.digest,ordinal);
+      const data = await r.blobs.chunk(ref.digest,ordinal);
       return data ? succeed({id,runId,path,ordinal,ref,data}) : fail("unavailable","archived artifact chunk is missing");
     });
   }

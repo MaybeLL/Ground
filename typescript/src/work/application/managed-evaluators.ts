@@ -2,7 +2,7 @@ import {acceptExecution,acquireLease,authorizeBridge,beginExecution,claimRunner,
   failExecutionInfrastructure,faultGrader,isExecutionTerminal,isGradingTerminal,prepareExecution,providerEnded,recordReceipt,recordProtocolStage,registerAgentEvaluator,
   requestExecutionCancel,returnLease,sameRef,refOf,submitGrade,validateGrade,validateGradingSubmission,type AgentExecution,type Decision,type Grade,type Result} from "../domain/index.js";
 import type {AgentSettings} from "../domain/managed.js";
-import type {AgentProvider,EvidenceSource,WorkerOutput} from "../ports/index.js";
+import type {AgentProvider,BlobRef,BlobSource,WorkerOutput} from "../ports/index.js";
 import {fail,fromRejection,succeed} from "./outcome.js";
 import type {RequestContext} from "./requests.js";
 import {gateEvidence} from "./grading.js";
@@ -21,11 +21,11 @@ export class ManagedEvaluators {
       const [frozen]=await r.intents.listForSubject(blind ? "gate-blind" : "evaluator-output","grading_record",id);
       const intent=frozen ?? (blind ? (await r.intents.listForSubject("gate-blind-partial","grading_record",id))[0] : undefined);
       if (!intent) return fail("not-found","evaluator output has not been frozen");
-      const record=intent.payload as {executionId:string;trace?:import("../domain/index.js").FrozenTrace;output?:import("../ports/index.js").EvidenceRef;stderr?:import("../ports/index.js").EvidenceRef};
+      const record=intent.payload as {executionId:string;trace?:import("../domain/index.js").FrozenTrace;output?:BlobRef;stderr?:BlobRef};
       const ref=stream==="raw" ? record.trace?.raw : stream==="events" ? record.trace?.events : stream==="output" ? record.output : record.stderr;
       if (!ref) return fail("not-found","this evaluator stream was not observed");
       if (ordinal>=ref.chunkCount) return fail("not-found","chunk is outside this stream");
-      const bytes=await r.evidence.chunk(ref.digest,ordinal);
+      const bytes=await r.blobs.chunk(ref.digest,ordinal);
       return bytes ? succeed({gradingId:id,executionId:record.executionId,stream:channel,ordinal,ref,bytes}) : fail("unavailable","evaluator evidence chunk is missing");
     });
   }
@@ -82,8 +82,8 @@ export class ManagedEvaluators {
       if (!findings) return fail("invalid","blind evaluation must provide one independent finding per frozen criterion");
       const prior=await r.intents.findByRequest("gate-blind-"+executionId);
       if (prior) return (prior.payload as {blindDigest:string}).blindDigest===output.output.digest ? succeed({}) : fail("conflict","blind output has already been frozen");
-      const body=await r.evidence.put(output.output),stderr=await r.evidence.put(output.stderr);
-      await r.evidence.put(output.trace.raw);await r.evidence.put(output.trace.events);
+      const body=await r.blobs.put(output.output),stderr=await r.blobs.put(output.stderr);
+      await r.blobs.put(output.trace.raw);await r.blobs.put(output.trace.events);
       const at=this.ctx.now(),frozen=recordProtocolStage(exec,{stage:"freeze",blindDigest:body.digest,at});
       if (!frozen.ok) return fromRejection(frozen.error);
       const reconcile=recordProtocolStage(frozen.value.state,{stage:"reconcile",at});
@@ -122,9 +122,9 @@ export class ManagedEvaluators {
     const materials=refs.materials.map(({id,digest,ref},index)=>{
       if (!ref) return {id,digest};
       const units=this.ctx.units;
-      const source:EvidenceSource={digest,byteLength:ref.byteLength,async *open(){
+      const source:BlobSource={digest,byteLength:ref.byteLength,async *open(){
         for (let n=0;n<ref.chunkCount;n++) {
-          const data=await units.run("read",r=>r.evidence.chunk(digest,n));
+          const data=await units.run("read",r=>r.blobs.chunk(digest,n));
           if (!data) throw Error("bound author evidence chunk is missing");
           yield data;
         }
@@ -233,8 +233,8 @@ export class ManagedEvaluators {
       const released=returnLease(sb,{holder,token:sb.lease.token,stop:"verified",at});
       if (!released.ok) return fromRejection(released.error);
       if (output) {
-        const body=output.output && await r.evidence.put(output.output),stderr=output.stderr && await r.evidence.put(output.stderr);
-        if(output.trace){await r.evidence.put(output.trace.raw);await r.evidence.put(output.trace.events);}
+        const body=output.output && await r.blobs.put(output.output),stderr=output.stderr && await r.blobs.put(output.stderr);
+        if(output.trace){await r.blobs.put(output.trace.raw);await r.blobs.put(output.trace.events);}
         const payload={executionId:exec.id,coverage:{stdout:!!output.trace,stderr:!!stderr},...(output.trace ? {trace:output.trace.descriptor} : {}),...(body ? {output:body} : {}),...(stderr ? {stderr} : {})};
         const digest=digestOf(payload,this.ctx.hash);
         if (!digest.ok) throw new Error(digest.error.message);

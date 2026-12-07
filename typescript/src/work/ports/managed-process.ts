@@ -1,17 +1,17 @@
 import type { AgentSettings, ManagedTask } from "../domain/managed.js";
 import type { CapturedTrace } from "./agent-provider.js";
-import type { EvidenceSource } from "./evidence.js";
+import type { BlobSource } from "./blob-store.js";
 import type { RuntimeOwner, RuntimeLocation } from "./sandbox-runtime.js";
 
 export type WorkerTarget = {containerId:string;location:RuntimeLocation;owner:RuntimeOwner};
 export type AgentProcessPlan = {job:{executionId:string};target:WorkerTarget;agent:AgentSettings;role?:"evaluator";prompt:string};
 export type ProcessPlan = AgentProcessPlan & {job:ManagedTask};
 export type ProcessRead = {state:"complete";exitCode:number} | {state:"running"|"awaiting-resume"|"interrupted";detail:string};
-export type WorkerOutput = {trace:CapturedTrace;output:EvidenceSource;stderr:EvidenceSource;message:string;providerFailed:boolean};
-export type CapturedArtifacts = {entries:{slot:string;files:{path:string;source:EvidenceSource}[]}[];dispose():Promise<void>};
+export type WorkerOutput = {trace:CapturedTrace;output:BlobSource;stderr:BlobSource;message:string;providerFailed:boolean};
+export type CapturedArtifacts = {entries:{slot:string;files:{path:string;source:BlobSource}[]}[];dispose():Promise<void>};
 export type GateAuthorMaterials = {
   manifest:{digest:string;origin:string;items:{id:string;type:string;path:string;slot?:string}[];trajectoryReceipt?:string};
-  materials:readonly {id:string;digest:string;file?:string;source?:EvidenceSource}[];
+  materials:readonly {id:string;digest:string;file?:string;source?:BlobSource}[];
 };
 export interface ManagedProcessPort {
   revealGate(target:WorkerTarget,author:GateAuthorMaterials):Promise<void>;

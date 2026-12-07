@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { aggregateUsageEvents, type UsageEventData } from "../../domain/index.js";
 import type { CapturedTrace, ProviderName, TraceCapturePort } from "../../ports/index.js";
-import { evidenceChunkBytes } from "../../ports/index.js";
+import { blobChunkBytes } from "../../ports/index.js";
 import { commandLineProviders } from "./command-line.js";
 
 const maxRecord = 8 * 1024 * 1024;
@@ -100,7 +100,7 @@ export class ProviderTraceCapture implements TraceCapturePort {
         if (length) await finish();
       } finally { await input.close(); }
       const rawSource = raw.source(), eventSource = events.source();
-      const ref = (s: typeof rawSource) => ({digest:s.digest,byteLength:s.byteLength,chunkCount:Math.ceil(s.byteLength/evidenceChunkBytes)});
+      const ref = (s: typeof rawSource) => ({digest:s.digest,byteLength:s.byteLength,chunkCount:Math.ceil(s.byteLength/blobChunkBytes)});
       const usage = aggregateUsageEvents(usageEvents, provider === "claude-code" ? undefined : (assistantTurns > 0 ? assistantTurns : undefined));
       return { ...(finalMessage!==undefined ? {finalMessage} : {}), descriptor: {format:"grounds.provider-trace/v1",provider,raw:ref(rawSource),events:ref(eventSource),records,convertedRecords,eventCount,omissions,usage},
         raw:rawSource,events:eventSource,dispose:()=>rm(root,{recursive:true,force:true}) };

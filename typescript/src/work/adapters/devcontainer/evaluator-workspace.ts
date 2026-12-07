@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {portableArtifactPaths} from "../../domain/managed-delivery.js";
-import {TestTargetFault,type EvidenceSource,type RuntimeWorkspace,type RuntimeOwner} from "../../ports/index.js";
+import {TestTargetFault,type BlobSource,type RuntimeWorkspace,type RuntimeOwner} from "../../ports/index.js";
 import { GitTagArchive } from "../git/tag-archive.js";
 import { ManagedWorkspaces } from "./workspace.js";
 
@@ -14,7 +14,7 @@ type Environment = {config:string; lockfile:string | null; imageDigest:string};
 /** Materialize only the selected delivery in a new evaluator checkout. The
  * second, read-only mount contains private bytes from the pinned suite. */
 export class EvaluatorWorkspaces {
-  constructor(private readonly workspaces:ManagedWorkspaces, private readonly archive:GitTagArchive,private readonly artifactFiles:(runId:string,id:string,receipt:string)=>Promise<{path:string;source:EvidenceSource}[]>) {}
+  constructor(private readonly workspaces:ManagedWorkspaces, private readonly archive:GitTagArchive,private readonly artifactFiles:(runId:string,id:string,receipt:string)=>Promise<{path:string;source:BlobSource}[]>) {}
 
   async prepare(owner:RuntimeOwner, target:{runId:string;commit:string|null;archiveId:string;receipt:string;repository:string}, environment:Environment, materials:Material[],role:"agent"|"test"="test") {
     if (target.commit===null) {

@@ -7,7 +7,7 @@ export * from "./code.js";
 export * from "./sandbox-runtime.js";
 export * from "./sandbox-runtime-v2.js";
 export * from "./agent-provider.js";
-export * from "./evidence.js";
+export * from "./blob-store.js";
 export * from "./managed-process.js";
 export * from "./test-process.js";
 export * from "./pi-judge.js";

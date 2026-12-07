@@ -3,13 +3,13 @@ import type {CapturedArtifacts} from "../ports/index.js";
 import { acquireLease, authorizeBridge, beginExecution, parseTaskContent, claimRunner, concludeRound, confirmExecutionStopped, digestOf,
   blockArchive, retryArchive, executionHostLost, interruptExecution, failExecutionInfrastructure, failInfrastructure, isExecutionTerminal, isTerminal, prepareExecution, providerEnded, recordExecutionMetrics, recordReceipt, registerManagedWorker, requestExecutionCancel,
   returnLease, start, submitManifest, workerStopped, type AgentExecution, type Decision, type ExecutionMetrics, type FrozenTrace, type Result, type Sandbox, type TaskRun } from "../domain/index.js";
-import type { CapturedTrace, EvidenceRef, EvidenceSource, WorkRepositories } from "../ports/index.js";
+import type { BlobRef, BlobSource, CapturedTrace, WorkRepositories } from "../ports/index.js";
 import type { AgentSettings, ManagedTask } from "./agent-definitions.js";
 import { fail, fromRejection, succeed, type Outcome } from "./outcome.js";
 import { once, type RequestContext } from "./requests.js";
 import type { SandboxLifecycle } from "./sandbox-lifecycle.js";
 
-type Dispatch = ManagedTask & { trace?:FrozenTrace; output?:EvidenceRef; stderr?:EvidenceRef; claim?:string; artifactItems?:{type:"artifact";id:string;receipt:string}[]; rejected?:boolean; observation?:{state:string;detail?:string}; dockerExecId?: string; runnerId?: string; token?: number };
+type Dispatch = ManagedTask & { trace?:FrozenTrace; output?:BlobRef; stderr?:BlobRef; claim?:string; artifactItems?:{type:"artifact";id:string;receipt:string}[]; rejected?:boolean; observation?:{state:string;detail?:string}; dockerExecId?: string; runnerId?: string; token?: number };
 export type ManagedContext = { job:Dispatch; intentId:string; sandbox?:Sandbox; baseline?:string; exec:AgentExecution; run:TaskRun; agent:AgentSettings; task:import("../domain/index.js").TaskContent & {context?:string} };
 type ManagedDeps = RequestContext & { lifecycle:SandboxLifecycle };
 export type ManagedResult = { runId:string;executionId:string;stage:AgentExecution["stage"];status:TaskRun["status"] };
@@ -109,7 +109,7 @@ export class ManagedWorkers {
   }
 
   /** Commit the original provider result before any remote publication. */
-  async freezeOutput(runId: string, handle: string, trace: CapturedTrace, output: EvidenceSource, stderr: EvidenceSource, outcome: "succeeded" | "failed", claim?: string, rejected = false, artifacts:CapturedArtifacts["entries"] = []) {
+  async freezeOutput(runId: string, handle: string, trace: CapturedTrace, output: BlobSource, stderr: BlobSource, outcome: "succeeded" | "failed", claim?: string, rejected = false, artifacts:CapturedArtifacts["entries"] = []) {
     return this.deps.units.run("write", async r => {
       const intent = await this.job(r, runId);
       if (!intent) return fail("not-found", "managed intent is missing");
@@ -137,9 +137,9 @@ export class ManagedWorkers {
       };
       const withMetrics = recordExecutionMetrics(trajectory.value.state, { metrics, at });
       if (!withMetrics.ok) return fromRejection(withMetrics.error);
-      const text = await r.evidence.put(output), errors = await r.evidence.put(stderr);
-      await r.evidence.put(trace.raw);
-      await r.evidence.put(trace.events);
+      const text = await r.blobs.put(output), errors = await r.blobs.put(stderr);
+      await r.blobs.put(trace.raw);
+      await r.blobs.put(trace.events);
       const artifactItems=[];
       for (const entry of artifacts) {
         const id=this.deps.newId();

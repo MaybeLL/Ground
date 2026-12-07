@@ -11,7 +11,7 @@ import {
 import type { SQLClient } from "../../../sql-client.js";
 import type { SQLStore } from "../../../sql-store.js";
 import { isDuplicateKeyError, isolateStatement } from "../../../sql-shared.js";
-import { SqlEvidence } from "./evidence.js";
+import { SqlBlobStore } from "./blob-store.js";
 import { AggregateTable, asStorageFailure, canonicalBody, digestText, textOf, type TableSpec } from "./aggregate-table.js";
 
 const owner = (o: { type: string; id: Id }) => ["owner_type = ? AND owner_id = ?", [o.type, o.id]] as const;
@@ -256,7 +256,7 @@ class SqlSequences implements SequenceRepository {
 
 export function repositoriesOver(client: SQLClient, writable: boolean): WorkRepositories {
   return {
-    evidence:new SqlEvidence(client,writable),
+    blobs: new SqlBlobStore(client, writable),
     definitions: new SqlDefinitions(new AggregateTable(client, definitionSpec, writable), client, writable),
     works: new SqlWorks(new AggregateTable(client, workSpec, writable)),
     taskRuns: new SqlTaskRuns(new AggregateTable(client, taskRunSpec, writable)),
@@ -273,8 +273,8 @@ export function repositoriesOver(client: SQLClient, writable: boolean): WorkRepo
 /** The work model's unit of work over the ledger's SQL store: one transaction, retried by the store on transient failures. */
 export class SqlWorkUnitOfWork implements WorkUnitOfWork {
   constructor(private readonly store: SQLStore) {}
-  verifyEvidence(ref:import("../../ports/index.js").EvidenceRef) {
-    return SqlEvidence.verifyPages(ref.digest,fn=>this.store.transaction(false,client=>fn(new SqlEvidence(client,false))),ref);
+  verifyBlob(ref: import("../../ports/index.js").BlobRef) {
+    return SqlBlobStore.verifyPages(ref.digest, fn => this.store.transaction(false, client => fn(new SqlBlobStore(client, false))), ref);
   }
   run<T>(mode: "read" | "write", work: (repositories: WorkRepositories) => Promise<T>): Promise<T> {
     return this.store.transaction(mode === "write", client => work(repositoriesOver(client, mode === "write")));

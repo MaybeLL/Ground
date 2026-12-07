@@ -39,7 +39,7 @@ import {
   type Scale,
   type TaskKind,
 } from "../domain/index.js";
-import type { EvidenceSource, PiJudgeExecutionResult, PiJudgeFileEntry, PiJudgePort } from "../ports/index.js";
+import type { BlobSource, PiJudgeExecutionResult, PiJudgeFileEntry, PiJudgePort } from "../ports/index.js";
 import { verifiedArtifact } from "./artifacts.js";
 import { casesOf, type Material } from "./evaluation-suites.js";
 import { fail, fromRejection, succeed, type Outcome } from "./outcome.js";
@@ -64,7 +64,7 @@ function decodeBase64(b64: string): Uint8Array {
   return out;
 }
 
-function bytesEvidenceSource(bytes: Uint8Array, digest: string): EvidenceSource {
+function bytesBlobSource(bytes: Uint8Array, digest: string): BlobSource {
   return {
     digest,
     byteLength: bytes.byteLength,
@@ -302,7 +302,7 @@ export class PiJudgeService {
         for (const f of saved.files) {
           const chunks: Uint8Array[] = [];
           for (let i = 0; i < f.content.chunkCount; i++) {
-            const chunk = await r.evidence.chunk(f.content.digest, i);
+            const chunk = await r.blobs.chunk(f.content.digest, i);
             if (!chunk) return fail("unavailable", `artifact chunk missing for ${f.path}`);
             chunks.push(chunk);
           }
@@ -477,10 +477,10 @@ export class PiJudgeService {
         const outBytes = encoder.encode(execResult.finalMessage);
         const outDigest = "sha256:" + this.deps.ctx.hash(execResult.finalMessage);
         const errDigest = "sha256:" + this.deps.ctx.hash(decoder.decode(execResult.rawStderr));
-        const rawRef = await r.evidence.put(bytesEvidenceSource(execResult.rawStdout, rawDigest));
-        const evRef = await r.evidence.put(bytesEvidenceSource(execResult.normalizedEventsJsonl, evDigest));
-        const outRef = await r.evidence.put(bytesEvidenceSource(outBytes, outDigest));
-        const errRef = await r.evidence.put(bytesEvidenceSource(execResult.rawStderr, errDigest));
+        const rawRef = await r.blobs.put(bytesBlobSource(execResult.rawStdout, rawDigest));
+        const evRef = await r.blobs.put(bytesBlobSource(execResult.normalizedEventsJsonl, evDigest));
+        const outRef = await r.blobs.put(bytesBlobSource(outBytes, outDigest));
+        const errRef = await r.blobs.put(bytesBlobSource(execResult.rawStderr, errDigest));
         traceDigest = rawRef.digest;
 
         const evPayload = {

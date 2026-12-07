@@ -158,7 +158,7 @@ export class TestExecution {
           final = grade.value.state;
         }
       }
-      for (const stream of Object.values(streams ?? {})) await r.evidence.put(stream.source);
+      for (const stream of Object.values(streams ?? {})) await r.blobs.put(stream.source);
       await r.sandboxes.save(lease.value.state,sandbox.version);
       await r.gradings.save(step.value.state,grading.version);
       if (final !== step.value.state) await r.gradings.save(final,step.value.state.version);
@@ -172,7 +172,7 @@ export class TestExecution {
       const ref = grading?.commandSteps[ordinal]?.output?.[channel];
       if (grading?.strategy !== "test" || !ref) return fail("not-found","no output for this grading, ordinal and stream");
       if (chunk >= ref.chunkCount) return fail("not-found","no such evaluator output chunk");
-      const bytes = await r.evidence.chunk(ref.digest,chunk);
+      const bytes = await r.blobs.chunk(ref.digest,chunk);
       if (!bytes) return fail("unavailable","evaluator output is missing");
       return succeed({gradingId:id,ordinal,stream:channel,chunk,...ref,bytes});
     });

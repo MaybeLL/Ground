@@ -26,8 +26,8 @@ export type ProviderTrace = import("../domain/index.js").FrozenTrace;
 export interface CapturedTrace {
   finalMessage?:string;
   descriptor: ProviderTrace;
-  raw: import("./evidence.js").EvidenceSource;
-  events: import("./evidence.js").EvidenceSource;
+  raw: import("./blob-store.js").BlobSource;
+  events: import("./blob-store.js").BlobSource;
   dispose(): Promise<void>;
 }
 export interface TraceCapturePort {

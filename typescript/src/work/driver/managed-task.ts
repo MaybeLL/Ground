@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { finalMessageSlot, parseManagedDeclaration } from "../domain/managed-delivery.js";
-import type { CapturedArtifacts, EvidenceSource } from "../ports/index.js";
+import type { CapturedArtifacts, BlobSource } from "../ports/index.js";
 import { isTerminal } from "../domain/index.js";
 import type { ManagedProcessPort, ProcessPlan, WorkerTarget } from "../ports/index.js";
 import { fail, succeed, type Outcome } from "../application/outcome.js";
@@ -13,7 +13,7 @@ type DriveObservation = {state: DriveState; detail?: string; providerStopped?: b
 export type DriveState = "running" | "blocked" | "awaiting-resume" | "terminal";
 type Deps = {repairs: ArchiveRepairs; workers:ManagedWorkers;sandboxes:SandboxProvisioning;lifecycle:SandboxLifecycle;process:ManagedProcessPort;ledgerId():Promise<string>};
 
-function utf8EvidenceSource(text: string): EvidenceSource {
+function utf8BlobSource(text: string): BlobSource {
   const bytes = Buffer.from(text, "utf8");
   const digest = "sha256:" + createHash("sha256").update(bytes).digest("hex");
   return {
@@ -128,7 +128,7 @@ export class ManagedTaskDriver {
         await this.deps.process.stop(plan, false);
         const hasAnswer = outcome === "succeeded" && captured.message.trim().length > 0;
         const entries = hasAnswer
-          ? [{ slot: finalSlot.key, files: [{ path: "answer.md", source: utf8EvidenceSource(captured.message) }] }]
+          ? [{ slot: finalSlot.key, files: [{ path: "answer.md", source: utf8BlobSource(captured.message) }] }]
           : undefined;
         const frozen = await this.deps.workers.freezeOutput(runId, handle, captured.trace, captured.output, captured.stderr, outcome, undefined, !hasAnswer, entries);
         if (!frozen.ok) return frozen;

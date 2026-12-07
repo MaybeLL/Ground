@@ -501,12 +501,12 @@ for (const backend of backends) test(`${backend}: upgrade a populated work ledge
     const {createHash} = await import("node:crypto");
     const digest = "sha256:"+createHash("sha256").update(bytes).digest("hex");
     const source = {digest,byteLength:bytes.length,open:async function*() { yield bytes.subarray(0,17); yield bytes.subarray(17); }};
-    await assert.rejects(units.run("write",r=>r.evidence.put({...source,byteLength:bytes.length+1})),/changed during capture/);
-    assert.equal(await units.run("read",r=>r.evidence.describe(digest)),undefined);
-    const ref = await units.run("write",r=>r.evidence.put(source));
+    await assert.rejects(units.run("write",r=>r.blobs.put({...source,byteLength:bytes.length+1})),/changed during capture/);
+    assert.equal(await units.run("read",r=>r.blobs.describe(digest)),undefined);
+    const ref = await units.run("write",r=>r.blobs.put(source));
     assert.equal(ref.chunkCount,3);
-    assert.deepEqual(await units.run("write",r=>r.evidence.put(source)),ref);
-    assert.deepEqual(Buffer.from((await units.run("read",r=>r.evidence.chunk(digest,1)))!),bytes.subarray(65536,131072));
+    assert.deepEqual(await units.run("write",r=>r.blobs.put(source)),ref);
+    assert.deepEqual(Buffer.from((await units.run("read",r=>r.blobs.chunk(digest,1)))!),bytes.subarray(65536,131072));
     assert.equal((await store.inspectIntegrity()).report.valid,true);
     await store.transaction(true,c=>c.run("UPDATE work_evidence_chunks SET bytes = ? WHERE digest = ? AND ordinal = 1",[Buffer.from("replaced"),digest]));
     assert.equal((await store.inspectIntegrity()).report.valid,false);

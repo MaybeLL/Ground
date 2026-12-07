@@ -35,7 +35,7 @@ export class EvaluationFiles {
         const bytes=new Uint8Array(ref.byteLength);
         let offset=0;
         for(let i=0;i<ref.chunkCount;i++){
-          const chunk=await r.evidence.chunk(ref.digest,i);
+          const chunk=await r.blobs.chunk(ref.digest,i);
           if (!chunk) return {status:"unavailable",reason:"archived artifact chunk is missing"};
           bytes.set(chunk,offset);offset+=chunk.byteLength;
         }

@@ -125,7 +125,7 @@ export const GRADING_REQUEST_COUNTER = "grading-request";
 export interface SequenceRepository { next(name: string): Promise<number> }
 
 export interface WorkRepositories {
-  readonly evidence: import("./evidence.js").EvidenceRepository;
+  readonly blobs: import("./blob-store.js").BlobStore;
   readonly definitions: DefinitionRepository;
   readonly works: WorkRepository;
   readonly taskRuns: TaskRunRepository;
@@ -140,6 +140,6 @@ export interface WorkRepositories {
 
 /** Everything inside `run` commits together or not at all. A read unit rejects writes. */
 export interface WorkUnitOfWork {
-  verifyEvidence(ref:import("./evidence.js").EvidenceRef):Promise<void>;
+  verifyBlob(ref: import("./blob-store.js").BlobRef): Promise<void>;
   run<T>(mode: "read" | "write", work: (repositories: WorkRepositories) => Promise<T>): Promise<T>;
 }
