@@ -7,7 +7,6 @@ Grounds keeps a versioned ledger of requirements, issues, development runs, cand
 - [Getting started](getting-started.md): requirements, source build, and configuration.
 - [Release process](releases.md): GitHub automation and distribution gates.
 - [Vendored renderer security review](vendor-security.md): known advisories and integration boundaries.
-- [Machine-readable contracts](contracts/v1/README.md): versioned JSON interfaces and schemas.
 - [Contribution guide](../CONTRIBUTING.md): local checks and pull requests.
 - [Software design principles](software-design.md): design and review rules inspired by Ousterhout's published material.
 - [Documentation maintenance](documentation.md): responsibilities, reading routes, update triggers, and validation.
@@ -16,8 +15,8 @@ Grounds keeps a versioned ledger of requirements, issues, development runs, cand
 - [通用 Agent 执行与评测目标模型（R2）](decisions/0001-target-model.md): accepted consolidated target model (D129–D147) with aggregates, invariants, application modules and flows; read before the full decision record; implementation pending.
 - [通用 Agent 执行与评测实现方案](decisions/0002-implementation-plan.md): accepted second edition for the v0.3.0 code-task backbone (P0–P5).
 - [重启校准：愿景第二版与核心设计约束](decisions/0003-vision-v2-restart.md): accepted vision revision (2026-12-04) establishing containerized daily development with end-to-end human participation + controllable intervention, universal Agent evaluation with optional built-in Agent Judge, local Web UI over CLI core, and decoupled SQLite-first storage.
-- [本地容器与沙箱运行时选型](decisions/0004-sandbox-runtime-selection.md): accepted dual-driver strategy (2026-12-06) selecting Microsandbox (`v0.8.x`) as the primary local microVM runtime with Docker/devcontainer as stable fallback behind a unified `SandboxRuntime` port; implementation pending.
-- [SandboxRuntime v2 与容器自主/兜底介入架构](decisions/0005-sandbox-runtime-v2-architecture.md): accepted module design (2026-12-06) defining `grounds.oci/v1` environments, the deep `SandboxRuntimeV2` port, two-tier human intervention with ledger audit trails, `auto` runtime routing, and `M1-a`–`M1-d` slices; implementation pending.
+- [本地容器与沙箱运行时选型](decisions/0004-sandbox-runtime-selection.md): accepted dual-driver strategy (2026-12-06) selecting Microsandbox (`v0.8.x`) as the primary local microVM runtime with Docker as stable fallback behind a unified `SandboxRuntimeV2` port (macOS verified; Linux KVM pending).
+- [SandboxRuntime v2 与容器自主/兜底介入架构](decisions/0005-sandbox-runtime-v2-architecture.md): accepted module design (2026-12-06) defining `grounds.oci/v1` environments, the deep `SandboxRuntimeV2` port, two-tier human intervention with ledger audit trails, `auto` runtime routing, and `M1-a`–`M1-d` slices (implemented & verified on macOS).
 - [通用评测与内置 Pi Agent Judge 闭环](decisions/0006-universal-eval-and-pi-judge.md): accepted module design (2026-12-06) defining direct JSON/YAML suite import alongside historical derivation, `final-message` non-Git delivery capture, the `pi` provider and two-tier built-in Pi Agent Judge, honest duration/token metrics, and `experiment compare`; M2-a–M2-d implemented.
 - [Schema 3、Host 一等运行时、评测 Trace 开关与主干切流](decisions/0007-runtime-cutover-schema3-and-eval-refinements.md): accepted refinements (2026-12-07) upgrading `work_artifacts` and `work_experiment_plans` to Schema 3 tables, adding first-class opt-in `host` runtime, grader `includeTrace` switch, three-tier bundled Pi Judge mounting, `SandboxRuntimeV2` main-loop cutover, and ergonomic CLI workflows.
 - [Grounds workflow skill](../plugins/grounds/skills/grounds/SKILL.md): agent workflow entry point.
@@ -33,7 +32,6 @@ Grounds keeps a versioned ledger of requirements, issues, development runs, cand
 | `typescript/src/` | CLI, SQL ledger, candidate and delivery operations |
 | `typescript/test/` | CLI regression tests |
 | `plugins/grounds/` | Agent skills, references, and plugin tests |
-| `docs/contracts/v1/` | Versioned machine contracts |
 | `.github/workflows/` | GitHub build, test, and release automation |
 
 ## Trust boundaries

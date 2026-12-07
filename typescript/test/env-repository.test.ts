@@ -14,7 +14,6 @@ import { startRun } from "../src/env-run.js";
 import { directoryRegistryRoot } from "../src/runtime-files.js";
 import { environmentStoreRoot } from "../src/env-store.js";
 import { repository, temporary } from "./env-test-helpers.js";
-import { assertContract } from "./schema-fixture.js";
 
 const definition = () => environmentDefinitionOf({ ...implicitHostDefinition(), name: "dev", credentials: [{ name: "model" }] });
 const grantFor = (root: string, workspace: string) => {
@@ -26,7 +25,7 @@ const grantFor = (root: string, workspace: string) => {
 test("env repository works with no SQL config; linked worktrees share identity, clones do not", async () => temporary(async (root, workspace) => {
   repository(workspace);
   const result = await execute(["env", "repository", "--config", join(root, "missing")], { cwd: workspace }) as any;
-  assertContract("environment.schema.json", result);
+  assert.ok(result.repository?.git_common_dir);
   const linked = join(root, "linked");
   git(["worktree", "add", "--detach", linked, "HEAD"], { cwd: workspace });
   assert.deepEqual(resolveEnvironmentRepository(linked), result.repository);
@@ -47,7 +46,7 @@ test("explicit grant admits its local repository and linked worktree, not anothe
   const linked = join(root, "linked"); git(["worktree", "add", "--detach", linked, "HEAD"], { cwd: workspace });
   const prepared = await environmentUp({ workspace: linked, definition: definition() });
   assert.deepEqual(prepared.repository, grant.repository);
-  assertContract("environment.schema.json#/$defs/environment", prepared);
+  assert.ok(prepared.id);
   environmentDown(prepared.id);
   const clone = join(root, "clone"); git(["clone", "--quiet", workspace, clone]);
   await assert.rejects(environmentUp({ workspace: clone, definition: definition() }), { code: "VALIDATION_ERROR" });
@@ -59,7 +58,8 @@ test("public CLI prepares and runs credential-bearing env without a ledger", asy
   const grant = grantFor(root, workspace), file = join(root, "grant.json");
   writeFileSync(file, JSON.stringify(grant));
   const invoke = (args: string[]) => execute(["env", ...args, "--config", join(root, "missing")], { cwd: workspace }) as Promise<any>;
-  assertContract("environment.schema.json", await invoke(["credential-grant", "--grant-file", file]));
+  const granted = await invoke(["credential-grant", "--grant-file", file]);
+  assert.equal(granted.grant?.name, "model");
   const declarations = join(workspace, ".grounds", "environments"); mkdirSync(declarations, { recursive: true });
   writeFileSync(join(declarations, "dev.yaml"), "format: grounds.environment-definition/v1\nname: dev\nbackend: host\ncredentials:\n  - name: model\n");
   const up = await invoke(["up", "--definition", "dev"]);
@@ -105,7 +105,6 @@ test("old and caller-invented grant identities are rejected without rewriting gr
   for (const candidate of [{ ...rest, repository_id: "old-repository" }, { ...grant, repository: { ...identity, inode: "0" } }, { ...grant, repository: { ...identity, extra: true } }]) {
     assert.throws(() => registerCredentialGrant(candidate as any), { code: "VALIDATION_ERROR" });
     assert.deepEqual(readFileSync(path), before);
-    assert.throws(() => assertContract("environment.schema.json#/$defs/credentialGrant", { ...rest, repository_id: "old-repository" }));
   }
 }));
 
@@ -151,7 +150,6 @@ test("shared service authorization requires exact local repository, environment 
   const identity = resolveEnvironmentRepository(workspace);
   const shared = { name: "db", kind: "postgres" as const, container_id: "a".repeat(64), network_id: "b".repeat(64), host: "database", port: 5432, repository: identity, environment: "dev" };
   assert.throws(() => authorizedSharedService("db", "postgres", identity, "dev"), { code: "VALIDATION_ERROR" });
-  assertContract("environment.schema.json#/$defs/sharedService", shared);
   registerSharedService(shared);
   assert.deepEqual(authorizedSharedService("db", "postgres", identity, "dev"), shared);
   const clone = join(root, "clone"); git(["clone", "--quiet", workspace, clone]);
@@ -160,11 +158,3 @@ test("shared service authorization requires exact local repository, environment 
   assert.throws(() => authorizedSharedService("db", "mysql", identity, "dev"), { code: "VALIDATION_ERROR" });
   assert.throws(() => registerSharedService({ ...shared, repository_id: "old" } as any), { code: "VALIDATION_ERROR" });
 }));
-
-test("persisted host scope schemas accept boot-relative and legacy observations",()=>{
-  const scope={marker:"f".repeat(64),startedAtMs:123456};
-  const check=(value:unknown)=>assertContract("environment.schema.json#/$defs/run/properties/host_scope",value);
-  check(scope);
-  check({...scope,linuxBoot:{id:"c9cf7e5b-f44a-48ce-b998-01edda281af1",uptimeMs:1000,namespaces:"time:[1]/pid:[2]/user:[3]/mnt:[4]"}});
-  assert.throws(()=>check({...scope,linuxBoot:{uptimeMs:1000}}));
-});

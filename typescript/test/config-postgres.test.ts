@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { networkKeychainLocator, networkPassword, validateConfig, type DatabaseConfig } from "../src/config.js";
 import { DomainError } from "../src/errors.js";
-import { assertContract } from "./schema-fixture.js";
 
 const identity = "019c0000-0000-7000-8000-000000000001";
 
@@ -24,16 +23,15 @@ const postgres = (overrides: Record<string, unknown> = {}): { version: 2; databa
 const fieldOf = (error: unknown): string | undefined =>
   error instanceof DomainError && error.code === "VALIDATION_ERROR" ? String(error.details.field) : undefined;
 
-test("a PostgreSQL configuration passes both validation and the machine contract", () => {
+test("a PostgreSQL configuration passes validation", () => {
   const config = postgres();
   validateConfig(config);
-  assertContract("config.schema.json", config);
-  assertContract("config.schema.json", postgres({ password: { source: "keychain" }, tls: { mode: "verify_identity", ca_file: "/etc/ssl/ca.pem" } }));
+  validateConfig(postgres({ password: { source: "keychain" }, tls: { mode: "verify_identity", ca_file: "/etc/ssl/ca.pem" } }));
 });
 
-test("existing SQLite and MySQL configurations still pass the machine contract", () => {
-  assertContract("config.schema.json", { version: 2, database: { driver: "sqlite", path: "/var/lib/grounds/ledger.db", expected_database_id: identity } });
-  assertContract("config.schema.json", { ...postgres(), database: { ...postgres().database, driver: "mysql", port: 3306, password: { source: "environment", variable: "GROUNDS_MYSQL_PASSWORD" } } });
+test("existing SQLite and MySQL configurations still pass validation", () => {
+  validateConfig({ version: 2, database: { driver: "sqlite", path: "/var/lib/grounds/ledger.db", expected_database_id: identity } });
+  validateConfig({ ...postgres(), database: { ...postgres().database, driver: "mysql", port: 3306, password: { source: "environment", variable: "GROUNDS_MYSQL_PASSWORD" } } });
 });
 
 test("PostgreSQL requires TLS identity verification like every network database", () => {

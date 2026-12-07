@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { installationStatus, releaseVersionFromResponse } from "../src/installation-status.js";
 import { bundledPluginRoot, installGroundsSkills, skillNames } from "../src/skill-installer.js";
 import { cliVersion } from "../src/runtime-version.js";
-import { assertContract } from "./schema-fixture.js";
 import { runCLI } from "../src/cli.js";
 
 test("doctor identifies stale managed skills and emits an executable repair", () => {
@@ -21,8 +20,7 @@ test("doctor identifies stale managed skills and emits an executable repair", ()
     assert.equal(result.skills.installed_version, "0.1.6");
     assert.equal(result.upgrade_required, true);
     assert.match(result.recommended_commands[0], /grounds install skill/);
-    const { warnings: _warnings, ...commandResult } = result;
-    assertContract("command-results.schema.json", commandResult);
+    assert.equal(result.command, "doctor");
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
@@ -77,8 +75,7 @@ for (const missing of ["grounds"]) test(`doctor detects missing ${missing} and r
     const before = installationStatus(directory, () => cliVersion());
     assert.equal(before.skills.details.find((skill) => skill.name === missing)?.status, "missing");
     assert.equal(before.upgrade_required, true);
-    const { warnings: _warnings, ...result } = before;
-    assertContract("command-results.schema.json", result);
+    assert.equal(before.command, "doctor");
     installGroundsSkills(directory, bundledPluginRoot());
     const after = installationStatus(directory, () => cliVersion());
     assert.equal(after.skills.status, "current");

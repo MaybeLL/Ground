@@ -6,8 +6,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { execute, runCLI } from "../src/cli.js";
 import { bundledPluginRoot, defaultSkillsDirectory, installGroundsSkills, legacySkillNames } from "../src/skill-installer.js";
-import { assertContract } from "./schema-fixture.js";
-import { assembleSkillAssets, contractAssetsRoot } from "../src/skill-assets.js";
+import { assertCliEnvelope } from "./cli-envelope.js";
+import { assembleSkillAssets } from "../src/skill-assets.js";
 import { DomainError } from "../src/errors.js";
 
 const skillNames = ["grounds"];
@@ -71,7 +71,6 @@ test("install skill creates self-contained skills at an explicit path and can up
       target_path: string;
       skills: Array<{ name: string; path: string }>;
     };
-    assertContract("command-results.schema.json", result);
     assert.equal(result.target_path, resolve(directory, "agent-skills"));
     assert.deepEqual(result.skills.map((skill) => skill.name), skillNames);
 
@@ -90,7 +89,6 @@ test("install skill creates self-contained skills at an explicit path and can up
         "grounds_eval_managed.py",
         "grounds_eval_runtime.py",
       ]) assert.equal(existsSync(join(skill.path, "scripts", script)), false);
-      assert.equal(existsSync(join(skill.path, "references", "contracts", "v1", "cli-envelope.schema.json")), true);
       assert.deepEqual(readdirSync(join(skill.path, "scripts")), []);
       for (const file of markdownFiles(skill.path)) {
         assert.doesNotMatch(readFileSync(file, "utf8"), /grounds_agent\.py|grounds_eval_\w+\.py/, `retired caller in ${file}`);
@@ -103,7 +101,7 @@ test("install skill creates self-contained skills at an explicit path and can up
     assert.match(verification, /全新上下文，不 fork 主会话、不 resume worker/);
     assert.match(verification, /时间必须在交付冻结后，且不同于 worker session/);
     assert.match(verification, /--stage freeze --blind-digest/);
-    for (const name of ["preparation.md", "contracts/v1/work-results.schema.json", "contracts/v1/grade-input.schema.json", "contracts/v1/suite-results.schema.json"]) {
+    for (const name of ["preparation.md"]) {
       assert.equal(existsSync(join(development.path, "references", name)), true);
     }
     assert.equal(existsSync(join(development.path, "evals")), false);
@@ -147,8 +145,6 @@ test("source plugin and assembled bundle install the same self-contained, skill-
     }
     const sourceInstall = installGroundsSkills(join(directory, "from-source"), sourcePluginRoot);
     const bundleInstall = installGroundsSkills(join(directory, "from-bundle"), bundle);
-    assert.equal(readFileSync(join(contractAssetsRoot(bundle), "grade-input.schema.json"), "utf8"),
-      readFileSync(join(contractAssetsRoot(sourcePluginRoot), "grade-input.schema.json"), "utf8"));
     for (const skill of sourceInstall.skills) {
       const packed = join(bundleInstall.target_path, skill.name);
       const expectedFiles = markdownFiles(skill.path).map(path => relative(skill.path, path)).sort();
@@ -156,8 +152,6 @@ test("source plugin and assembled bundle install the same self-contained, skill-
       for (const path of expectedFiles) assert.equal(readFileSync(join(packed, path), "utf8"), readFileSync(join(skill.path, path), "utf8"));
       assertReferenceLinks(skill.path);
       assertReferenceLinks(packed);
-      assert.equal(readFileSync(join(packed, "references/contracts/v1/common.schema.json"), "utf8"),
-        readFileSync(join(sourcePluginRoot, "references/contracts/v1/common.schema.json"), "utf8"));
       assert.match(readFileSync(join(packed, "SKILL.md"), "utf8"), /\]\(references\/preparation\.md\)/);
       const forbidden = skill.name === "grounds" ? "evaluation.md" : "review-conversation.md";
       assert.equal(existsSync(join(packed, "references", forbidden)), false);
@@ -374,7 +368,7 @@ test("install skill --link is accepted through the public CLI", async () => {
     });
     assert.equal(status, 0);
     const envelope = JSON.parse(output[0]) as { ok: boolean; data: { skills: Array<{ name: string; path: string }> } };
-    assertContract("cli-envelope.schema.json", envelope);
+    assertCliEnvelope(envelope);
     assert.equal(envelope.ok, true);
     assert.deepEqual(envelope.data.skills.map((skill) => skill.name), skillNames);
     for (const skill of envelope.data.skills) {
@@ -411,7 +405,7 @@ test("install skill --link accepts equivalent relative symlinks through the publ
       });
       assert.equal(status, 0);
       const envelope = JSON.parse(output[0]) as { ok: boolean; data: { skills: Array<{ name: string; path: string }> } };
-      assertContract("cli-envelope.schema.json", envelope);
+      assertCliEnvelope(envelope);
       assert.equal(envelope.ok, true);
       for (const skill of envelope.data.skills) {
         assert.equal(lstatSync(skill.path).isSymbolicLink(), true);
@@ -453,7 +447,7 @@ test("install skill validates extra paths and emits contract-valid JSON failures
   });
   assert.equal(status, 2);
   const envelope = JSON.parse(output[0]) as { ok: boolean; error: { code: string; details: { field: string } } };
-  assertContract("cli-envelope.schema.json", envelope);
+  assertCliEnvelope(envelope);
   assert.equal(envelope.ok, false);
   assert.equal(envelope.error.code, "VALIDATION_ERROR");
   assert.equal(envelope.error.details.field, "command");

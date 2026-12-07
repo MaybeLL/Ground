@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { runCLI } from "../src/cli.js";
 import { acquireRouteLease, isRouteLeased } from "../src/env-route-lease.js";
 import { codeRouteFencePath } from "../src/code-route-fence.js";
-import { assertContract } from "./schema-fixture.js";
+import { assertCliEnvelope } from "./cli-envelope.js";
 
 const call = async (args: string[]) => {
   const lines: string[] = [];
@@ -25,7 +25,7 @@ test("code-workspace commands and help reject before reading config, inputs or i
       assert.equal(status, 2);
       assert.equal(result.error.code, "VALIDATION_ERROR");
       assert.match(JSON.stringify(result.error), /command is not implemented: code-workspace/);
-      assertContract("cli-envelope.schema.json", result);
+      assertCliEnvelope(result);
     }
     for (const args of [["code-workspace", "--help"], ["help", "code-workspace"], ["code-workspace", "execution-start", "--help"]]) {
       assert.equal((await call(args)).status, 2);
@@ -36,13 +36,6 @@ test("code-workspace commands and help reject before reading config, inputs or i
     assert.doesNotMatch(help.result.data.usage, /code-workspace/);
     assert.match(help.result.data.usage, /task \| work \| grade/);
   } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-test("retired container-route schemas are no longer published", () => {
-  for (const name of ["code-workspace", "code-execution", "repository-environment", "repository-image", "development-image", "environment-control", "service-cleanup"]) {
-    assert.equal(existsSync(new URL(`../../docs/contracts/v1/${name}.schema.json`, import.meta.url)), false);
-    assert.equal(existsSync(new URL(`../../plugins/grounds/references/contracts/v1/${name}.schema.json`, import.meta.url)), false);
-  }
 });
 
 test("retiring the route owner does not let standalone env take over a reserved directory or child", () => {

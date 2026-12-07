@@ -30,7 +30,7 @@ try {
     for (const name of names) {
       if (!entries.includes(`package/dist/assets/grounds/skills/${skill}/references/workflows/${name}.md`)) throw new Error(`missing workflow: ${skill}/${name}`);
     }
-    for (const shared of ["preparation.md", "contracts/v1/common.schema.json"]) {
+    for (const shared of ["preparation.md"]) {
       if (!entries.includes(`package/dist/assets/grounds/skills/${skill}/references/${shared}`)) throw new Error(`missing shared reference: ${skill}/${shared}`);
     }
   }

@@ -12,7 +12,7 @@ import { dataLayout } from "../src/data-layout.js";
 import { hostDirectory } from "../src/managed-host-client.js";
 import { withRuntimeDirectories, withRuntimeLock } from "../src/runtime-files.js";
 import { newUUIDv7 } from "../src/identity.js";
-import { assertContract } from "./schema-fixture.js";
+import { assertCliEnvelope } from "./cli-envelope.js";
 import { validateGrade } from "../src/work/domain/index.js";
 import { parseGrade, workHelp } from "../src/work/entry/index.js";
 
@@ -44,7 +44,7 @@ async function withHarness(run: (h: Harness) => Promise<void>, objectFormat: "sh
         const lines: string[] = [], errors: string[] = [];
         const code = await runCLI([...args, "--json", "--config", config, "--cwd", repo], { stdout: l => lines.push(l), stderr: l => errors.push(l) });
         const envelope = JSON.parse(lines[lines.length - 1]!);
-        assertContract("cli-envelope.schema.json", envelope);
+        assertCliEnvelope(envelope);
         return { code, ok: envelope.ok, data: envelope.data, error: envelope.error, stderr: errors };
       };
       await run({ cli, repo, remote, directory, baseline, retainForDiagnosis(){retained=true;} });
@@ -55,7 +55,7 @@ async function withHarness(run: (h: Harness) => Promise<void>, objectFormat: "sh
 const gradeFile = (directory: string, name: string, criteria: Array<{ criterion_id: string; final: string; reused_from?: string }>) => {
   const path = join(directory, name);
   writeFileSync(path, JSON.stringify({ criteria: criteria.map(c => ({ ...c, independent: c.final, reconciliation: "corroborated", final: c.final, rationale: "checked", evidence: ["ran the tests"] })) }));
-  assertContract("grade-input.schema.json", JSON.parse(readFileSync(path, "utf8")));
+  parseGrade(JSON.parse(readFileSync(path, "utf8")));
   return path;
 };
 const ok = (r: { ok: boolean; data: any; error: any }) => { assert.ok(r.ok, JSON.stringify(r.error)); return r.data; };
@@ -66,7 +66,6 @@ test("standalone runs refine a frozen delivery and never allocate a Work",async(
     const start=["work","start-run","--task",task.taskId,"--mode","none","--retention","release","--operation-id",newUUIDv7()];
     assert.equal((await h.cli(...start,"--refine","typo")).ok,false);
     const first=ok(await h.cli(...start));
-    assertContract("work-results.schema.json",first);
     assert.deepEqual(ok(await h.cli(...start)),first);
     const run=ok(await h.cli("work","run","--run",first.runId)).run;
     assert.equal(run.workId,undefined);
@@ -75,7 +74,6 @@ test("standalone runs refine a frozen delivery and never allocate a Work",async(
     assert.equal((await h.cli(...refine)).ok,false);
     const delivery=ok(await h.cli("work","deliver","--run",run.id));
     const second=ok(await h.cli(...refine));
-    assertContract("work-results.schema.json",second);
     assert.equal(second.refines,run.id);
     const workspace=ok(await h.cli("work","workspace","--run",second.runId));
     assert.equal(workspace.base.commit,delivery.delivery.commit);
@@ -92,9 +90,6 @@ test("standalone runs refine a frozen delivery and never allocate a Work",async(
 test("the caller's own agent works a task end to end through the command line: deliver, be rejected, refine from the delivery, be accepted", async () => {
   await withHarness(async h => {
     const created = ok(await h.cli("task", "create", "--title", "Add export", "--criterion", "exports CSV", "--criterion", "keeps headers", "--repo-remote", h.remote, "--baseline", h.baseline));
-    for (const [command, payload] of [["task.create", created], ["task.revise", created], ["grade.request", { gradingId: "g", requestSeq: 1, taskRunId: "r" }]] as const) {
-      assert.throws(() => assertContract("work-results.schema.json", { ...payload, command, result_type: `grounds.result.${command}/v1`, criteria: [{ id: "c", statement: "" }] }));
-    }
     const criteria = created.criteria as { id: string }[];
     const started = ok(await h.cli("work", "start", "--task", created.taskId, "--mode", "external"));
 
@@ -111,11 +106,6 @@ test("the caller's own agent works a task end to end through the command line: d
     assert.equal(observed[0].status, "intact");
     assert.equal(observed[0].recordedCommit, first.delivery.commit);
     assert.deepEqual(observed[0].protection, { level: "protected", evidence: "admin/rules/7" });
-    for (const invalid of [{ outcome: "unknown" }, { blocked: "unknown" }]) {
-      assert.throws(() => assertContract("work-results.schema.json", { ...first, submitted: { ...first.submitted, ...invalid } }));
-    }
-    assert.throws(() => assertContract("work-results.schema.json", { ...first, command: "work.start" }));
-    assert.throws(() => assertContract("work-results.schema.json", { ...first, submitted: { ...first.submitted, status: "unknown" } }));
     assert.equal(git(h.remote.replace(/\/$/, ""), "rev-parse", `refs/tags/grounds/deliveries/${first.delivery.id}`), git(space.path, "rev-parse", "HEAD"), "the commit is archived on the remote");
 
     // An independent evaluator rejects it.
@@ -461,7 +451,6 @@ test("a grade file is checked before anything is sent", () => {
   const reason = (value: unknown) => { try { parseGrade(value); } catch (error) { return (error as { details?: { reason?: string } }).details?.reason ?? ""; } return "accepted"; };
   assert.match(reason({}), /criteria/);
   assert.match(reason({ criteria: [null] }), /each criterion/);
-  assert.throws(() => assertContract("grade-input.schema.json", { criteria: [null] }));
   const base = { criterion_id: "c", independent: "satisfied", reconciliation: "corroborated", final: "satisfied", rationale: "r" };
   for (const [field, allowed] of [
     ["independent", ["satisfied", "unsatisfied", "indeterminate"]],
@@ -480,8 +469,6 @@ test("a grade file is checked before anything is sent", () => {
 test("grade input and domain share Unicode length limits for criterion IDs and rationales", () => {
   for (const [idLength, reasonLength, valid] of [[128, 4096, true], [129, 4096, false], [128, 4097, false]] as const) {
     const input = { criteria: [{ criterion_id: "🙂".repeat(idLength), rationale: "🙂".repeat(reasonLength), independent: "satisfied", reconciliation: "corroborated", final: "satisfied" }] };
-    if (valid) assertContract("grade-input.schema.json", input);
-    else assert.throws(() => assertContract("grade-input.schema.json", input));
     assert.equal(validateGrade(parseGrade(input), { form: "criteria" }).ok, valid);
   }
 });
@@ -610,7 +597,6 @@ test("work repair publishes a separate archive and exposes the original beside t
       db.exec("DROP TRIGGER interrupt_repair");
     } finally { db.close(); }
     const recovery = ok(await h.cli("work", "reconcile", "--run", runId));
-    assertContract("work-results.schema.json", recovery);
     assert.equal(recovery.confirmed.length, 1);
     const repair = recovery.confirmed[0];
     assert.deepEqual(ok(await h.cli(...args, "--operation-id", repair.requestId)).repair, repair);
@@ -630,11 +616,6 @@ test("work repair publishes a separate archive and exposes the original beside t
       assert.equal(current.original.tag, "missing");
       assert.equal(current.status, "intact");
       assert.equal(current.repairs[0].receipt, repair.receipt);
-      assertContract("work-results.schema.json", data);
-      const incomplete = { ...current };
-      delete incomplete.original;
-      assert.throws(() => assertContract("work-results.schema.json", { ...data, archiveIntegrity: [incomplete] }));
-      assert.throws(() => assertContract("work-results.schema.json", { ...data, archiveIntegrity: [{ ...current, repairs: [repair] }] }));
     }
   });
 });
@@ -995,7 +976,6 @@ test("a gate binds immutable transcript bytes from its own session and excludes 
     assert.deepEqual(ok(await h.cli(...upload)),result);
     ok(await h.cli(...args(external),"--ref","evidence://second-report"));
     const view=ok(await h.cli("work","run","--run",external.runId));
-    assertContract("work-results.schema.json",view);
     assert.equal(view.run.worker.registration.transcripts.at(-1).ref,"evidence://second-report");
     const read=(run:string,n:number)=>h.cli("work","trace","--run",run,"--digest",digest,"--stream","raw","--chunk",String(n));
     assert.deepEqual(Buffer.concat([Buffer.from(ok(await read(external.runId,0)).base64,"base64"),Buffer.from(ok(await read(external.runId,1)).base64,"base64")]),bytes);
@@ -1337,7 +1317,6 @@ test("external sandbox runs commands in the registered task workspace", {skip:!p
       writeFileSync(join(path,"host-note.txt"),"from the external agent");
       assert.equal((await h.cli(...context,"--session",newUUIDv7())).error.code,"AUTH_FAILED");
       const access=ok(await h.cli(...context,"--session",sessionId));
-      assertContract("sandbox-results.schema.json",access);
       assert.equal(access.workspace,path);
       assert.equal(access.instanceId,sandbox.instanceId);
       const [tool,...argv]=access.argvPrefix;
@@ -1391,9 +1370,7 @@ test("managed worker runs with an environment built from an immutable repository
       db.exec("DROP TRIGGER interrupt_built_revision");
     } finally {db.close();}
     const published=ok(await h.cli(...args));
-    assertContract("sandbox-results.schema.json",published);
     const definition=ok(await h.cli("work","environment","--environment",published.environmentId,"--revision","1"));
-    assertContract("sandbox-results.schema.json",definition);
     const built=JSON.parse(definition.content.config).image;
     const ledger=ok(await h.cli("db","status")).database_id;
     try {

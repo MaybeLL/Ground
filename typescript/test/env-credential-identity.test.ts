@@ -7,7 +7,6 @@ import { withRuntimeDirectories } from "../src/runtime-files.js";
 import { environmentStoreRoot } from "../src/env-store.js";
 import { authorizeCredentials, credentialRedactions, injectCredentials, registerCredentialGrant, syncCredentials, type CredentialGrant } from "../src/env-credentials.js";
 import { DomainError } from "../src/errors.js";
-import { assertContract } from "./schema-fixture.js";
 import { repository } from "./env-test-helpers.js";
 import { resolveEnvironmentRepository } from "../src/env-repository.js";
 const rejectsFor = (reason: RegExp) => (error: unknown) => error instanceof DomainError && error.code === "VALIDATION_ERROR" && reason.test(String(error.details.reason));
@@ -71,16 +70,8 @@ test("damaged private redaction history cannot echo credential bytes in diagnost
   assert.equal(readFileSync(join(root, "credential-redactions.json"), "utf8"), secret, "failed observation must preserve the private scene");
 }));
 
-test("the credential contract requires both identity dimensions only when writeback is enabled", async () => fixture((_root, grant) => {
-  const value = { ...grant };
-  const check = (candidate: unknown) => assertContract("environment.schema.json#/$defs/credentialGrant", candidate);
-  assert.doesNotThrow(() => check(value));
-  for (const fields of [undefined, [], ["scope"], ["tokens.account_id"], ["auth_mode"]]) {
-    const candidate = { ...value, identity_fields: fields };
-    if (fields === undefined) delete candidate.identity_fields;
-    assert.throws(() => check(candidate));
-  }
-  const readOnly = { ...value, writeback: false };
+test("readonly credential grants do not require identity_fields when writeback is disabled", async () => fixture((_root, grant) => {
+  const readOnly = { ...grant, writeback: false };
   delete readOnly.identity_fields;
-  assert.doesNotThrow(() => check(readOnly));
+  assert.doesNotThrow(() => registerCredentialGrant(readOnly));
 }));

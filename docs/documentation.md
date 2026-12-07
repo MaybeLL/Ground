@@ -19,7 +19,7 @@ Documentation is shared project context for people and maintenance agents. Write
 
 Concepts answer what the business means and requires; architecture explains how the implementation supports it; decisions explain why choices were made. Reference the authoritative explanation instead of duplicating it. Not every location above exists yet: create a substantive document when needed, add it to the index, and never link to an empty or nonexistent placeholder.
 
-Keep existing machine-readable contracts in docs/contracts/v1/. Do not introduce a separate prose contract hierarchy that duplicates schemas. Explain business meaning in concepts, and significant rationale in decisions. Existing contract guides can retain useful operational explanations until they are deliberately migrated with links preserved.
+Do not introduce hand-maintained prose or JSON Schema contract mirrors that duplicate TypeScript source types and CLI `--help`. Keep interface definitions in source and tests, business meaning in concepts, implementation boundaries in architecture, and significant rationale in decisions.
 
 Package READMEs also serve installed-package users; keep internal maintenance detail in separate linked guides. Product skills teach use of Grounds and do not substitute for documentation about maintaining its implementation.
 

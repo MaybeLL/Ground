@@ -8,7 +8,7 @@ import { execute, runCLI } from "../src/cli.js";
 import { loadConfig, validateConfig } from "../src/config.js";
 import { DomainError } from "../src/errors.js";
 import { newUUIDv7 } from "../src/identity.js";
-import { assertContract } from "./schema-fixture.js";
+import { assertCliEnvelope } from "./cli-envelope.js";
 
 const invalid = (error: unknown) => error instanceof DomainError && error.code === "VALIDATION_ERROR";
 
@@ -28,7 +28,7 @@ for (const action of ["data", "patchledger"]) {
       assert.equal(code, 2);
       assert.equal(result.error.code, "VALIDATION_ERROR");
       assert.equal(result.operation_id, undefined);
-      assertContract("cli-envelope.schema.json", result);
+      assertCliEnvelope(result);
     }
     assert.equal(existsSync(config), false);
     const result = await execute(["--help"]) as { usage: string };
@@ -88,26 +88,4 @@ test("configuration accepts only the current version and current credential sour
     driver: "mysql", host: "localhost", port: 3306, database: "test", username: "test", expected_database_id: newUUIDv7(),
     tls: { mode: "verify_identity" }, password: { source: "environment", variable: "PATCHLEDGER_MYSQL_PASSWORD" },
   } }), invalid);
-});
-
-test("retired migration errors and recovery instructions are no longer public contracts", () => {
-  const valid = { code: "STATE_CONFLICT", message: "operation refused", retryable: false, details: {} };
-  assertContract("error.schema.json", valid);
-  assertContract("cli-envelope.schema.json", { format: "patchledger.cli/v1", ok: false, error: valid });
-  for (const error of [
-    { ...valid, code: "BRAND_MIGRATION_REQUIRED" },
-    { ...valid, details: { migrate_argv: ["grounds", "migrate", "data"] } },
-  ]) {
-    assert.throws(() => assertContract("error.schema.json", error));
-    assert.throws(() => assertContract("cli-envelope.schema.json", { format: "patchledger.cli/v1", ok: false, error }));
-  }
-  // SQL schema migration is not retired by this bounded deletion.
-  assertContract("error.schema.json", { ...valid, code: "MIGRATION_DIRTY", details: { reason: "incomplete SQL schema migration" } });
-});
-
-test("removed migration success types are no longer admitted by the distributed contract", () => {
-  for (const result of [
-    { result_type: "patchledger.result.brand-migration/v1", command: "migrate.patchledger", dry_run: true, config: { status: "not_found" }, repository: { status: "not_found" } },
-    { result_type: "grounds.result.data-migration/v1", command: "migrate.data", phase: "complete", data_root: "/data", journal_path: "/journal", moved_entries: 0 },
-  ]) assert.throws(() => assertContract("command-results.schema.json", result));
 });
