@@ -61,7 +61,7 @@ export class ExperimentResults {
         else if (run.failure?.class === "infrastructure") counts.executionErrors++;
         else counts.failed++;
         const history = await r.gradings.listForMember(id,member.caseKey,member.repeatIndex);
-        const selection=await selectCaseTarget(r,run,item.source.artifactSlot,this.ctx.hash);
+        const selection=await selectCaseTarget(r,run,item.artifactSlot ?? item.source?.artifactSlot,this.ctx.hash);
         // A completed grading keeps its exact target even if the backing
         // archive later disappears. The member manifest still pins its receipt.
         const target=selection.item ?? (selection.unknown ? run?.manifest?.items.find(entry=>{

@@ -2,22 +2,75 @@ import {verifiedArtifact} from "./artifacts.js";
 import {EvaluationFiles,type SelectedArchive} from "./evaluation-files.js";
 // A case belongs to its immutable suite revision. Private material is captured
 // from the selected delivery; the task revision remains the worker's only input.
-import { createDefinition, createGrading, digestOf, isId, isText, publishRevision, refOf, sameRef, submitGrade, unique, type DeliveryItem, type GradingOrigin, type JsonValue, type Revision, type RevisionRef } from "../domain/index.js";
+import { createDefinition, createGrading, digestOf, finalMessageOutputs, defaultWorkingOutputs, isDigest, isId, isText, parseScale, publishRevision, refOf, sameRef, submitGrade, unique, type DeliveryItem, type GradingOrigin, type JsonValue, type OutputCaptureMode, type Revision, type RevisionRef, type TaskKind } from "../domain/index.js";
 import { GRADING_REQUEST_COUNTER, type CodeArchivePort, type WorkRepositories } from "../ports/index.js";
 import type { ArchiveRepairs } from "./archive-repairs.js";
 import { admitTestMeasurement, type AcceptedTest } from "./test-measurements.js";
-import { agentGrader,testGrader, fileRule, resolveRule, resolveSuiteGrader, type GraderSelection, type Rule } from "./rule-definitions.js";
+import { agentGrader, builtinPiJudgeGrader, commandList, testGrader, fileRule, resolveRule, resolveSuiteGrader, type BuiltinPiJudgeGrader, type GraderSelection, type JudgeIsolationMode, type Rule, type TestGrader } from "./rule-definitions.js";
 import { fail, fromRejection, succeed, type Outcome } from "./outcome.js";
 import { once, type RequestContext } from "./requests.js";
 
 type DeliverySelection = { runId: string; deliveryId: string };
 type BindingSource = { key: string; answerPath?: string; grader?: GraderSelection; referencePath?: string; hiddenTestPaths: string[]; materialSource?: DeliverySelection };
 type CaseSource = DeliverySelection & { key: string; bindings: BindingSource[] };
-type Source = DeliverySelection & { manifestDigest: string; receipt: string; archiveId: string; archiveReceipt: string; commit:string|null; artifactSlot?:string };
-type Material = { role: "reference-answer" | "hidden-test"; visibility: "grader"; path: string; blob: string; executable?:true; digest: string; base64: string };
-type Binding = { key: string; answerPath?: string; graderRevision: RevisionRef; materialSource: Source; materials: Material[] };
-type FrozenCase = { key: string; taskRevision: RevisionRef; source: Source; bindings: Binding[] };
+export type Source = DeliverySelection & { manifestDigest: string; receipt: string; archiveId: string; archiveReceipt: string; commit: string | null; artifactSlot?: string };
+export type CaseOrigin =
+  | { readonly type: "direct"; readonly materialOrigin: "inline" | "file"; readonly artifactSlot?: string }
+  | ({ readonly type: "historical" } & Source);
+export type Material = { role: "reference-answer" | "hidden-test" | "rubric-context"; visibility: "grader"; path: string; blob?: string; executable?: true; digest: string; base64: string };
+export type Binding = { key: string; answerPath?: string; graderRevision: RevisionRef; materialSource?: Source; materials: Material[] };
+export type FrozenCase = { key: string; taskRevision: RevisionRef; origin?: CaseOrigin; source?: Source; bindings: Binding[] };
 type Published = { suiteId: string; revisionId: string; seq: number; digest: string; caseCount: number };
+export type ImportedMaterialInput = {
+  readonly role: "reference-answer" | "hidden-test" | "rubric-context";
+  readonly path: string;
+  readonly digest: string;
+  readonly base64: string;
+  readonly executable?: true;
+  readonly fromFile?: boolean;
+};
+export type ImportedGraderSpec =
+  | { readonly type: "builtin-pi-judge"; readonly name?: string; readonly rubric: string; readonly scale: JsonValue; readonly isolation?: JudgeIsolationMode; readonly provider?: string; readonly model?: string; readonly environment?: string; readonly environmentRevisionId?: string }
+  | { readonly type: "rule"; readonly name?: string; readonly operation: "equal-file-bytes" | "file-exists"; readonly pass: string; readonly fail: string }
+  | { readonly type: "test"; readonly name?: string; readonly environment: string; readonly environmentRevisionId?: string; readonly commands: string[][]; readonly pass?: string; readonly fail?: string }
+  | { readonly type: "ref"; readonly definitionId: string; readonly revisionId?: string };
+export type ImportedBindingInput = {
+  readonly key: string;
+  readonly answerPath?: string;
+  readonly grader: ImportedGraderSpec;
+  readonly materials: readonly ImportedMaterialInput[];
+};
+export type ImportedCaseInput = {
+  readonly key: string;
+  readonly kind: TaskKind;
+  readonly title: string;
+  readonly prompt?: string;
+  readonly criteria?: readonly { readonly id?: string; readonly statement: string }[];
+  readonly capture?: OutputCaptureMode;
+  readonly outputSlot?: string;
+  readonly repository?: { readonly remote: string; readonly baseline: string };
+  readonly environmentDefinitionId?: string;
+  readonly bindings: readonly ImportedBindingInput[];
+};
+export type ImportSuiteInput = {
+  readonly requestId: string;
+  readonly format: "grounds.suite-import/v1";
+  readonly name: string;
+  readonly suiteId?: string;
+  readonly expectedSeq: number;
+  readonly cases: readonly ImportedCaseInput[];
+};
+export type ImportedSuite = Published & {
+  format: "grounds.evaluation-suite/v2";
+  cases: {
+    key: string;
+    kind: TaskKind;
+    origin: "direct";
+    taskId: string;
+    taskRevisionId: string;
+    bindings: { key: string; graderId: string; graderRevisionId: string }[];
+  }[];
+};
 type Measurement = { gradingId: string; suiteId: string; revisionId: string; caseKey: string; runId: string; deliveryId: string; bindingKey: string; result: string; actualDigest: string | null; expectedDigest: string | null };
 type SuiteDeps = RequestContext & { archive: CodeArchivePort; repairs: ArchiveRepairs; capture(bytes: Uint8Array): { digest: string; base64: string } };
 const measurementArchive = (source: Source) => ({ archiveId: source.archiveId, archiveReceipt: source.archiveReceipt, originalReceipt: source.receipt });
@@ -50,8 +103,25 @@ export function parseSources(input: unknown): Outcome<CaseSource[]> {
 
 export function casesOf(revision: Revision): FrozenCase[] {
   const content = revision.content as { format?: string; cases?: FrozenCase[] };
-  if (content.format !== "grounds.evaluation-suite/v1" || !Array.isArray(content.cases)) throw new Error("unsupported evaluation suite snapshot");
+  if ((content.format !== "grounds.evaluation-suite/v1" && content.format !== "grounds.evaluation-suite/v2") || !Array.isArray(content.cases)) {
+    throw new Error("unsupported evaluation suite snapshot");
+  }
   return content.cases;
+}
+
+export function caseArtifactSlot(item: FrozenCase): string | undefined {
+  if (item.origin?.type === "direct") return item.origin.artifactSlot;
+  if (item.origin?.type === "historical") return item.origin.artifactSlot;
+  return item.source?.artifactSlot;
+}
+
+export function caseHistoricalSource(item: FrozenCase): Source | undefined {
+  if (item.origin?.type === "direct") return undefined;
+  if (item.origin?.type === "historical") {
+    const { type: _type, ...source } = item.origin;
+    return source;
+  }
+  return item.source;
 }
 
 export class EvaluationSuites {
@@ -153,6 +223,287 @@ export class EvaluationSuites {
     });
   }
 
+  /** Declarative direct suite import (grounds.suite-import/v1 -> grounds.evaluation-suite/v2).
+   * Freezes inline/file-backed coding and working cases in a single idempotent transaction
+   * without requiring historical TaskRuns or Git archives for non-Git working tasks. */
+  async importSuite(input: ImportSuiteInput): Promise<Outcome<ImportedSuite>> {
+    if (input.format !== "grounds.suite-import/v1") return fail("invalid", "unsupported suite import format; expected grounds.suite-import/v1");
+    if (!isId(input.requestId) || !isText(input.name, 256) || !Number.isSafeInteger(input.expectedSeq) || input.expectedSeq < 0 ||
+        (input.suiteId === undefined ? input.expectedSeq !== 0 : !isId(input.suiteId) || input.expectedSeq === 0)) {
+      return fail("invalid", "supply a name and valid suite revision metadata");
+    }
+    if (!Array.isArray(input.cases) || !input.cases.length) return fail("invalid", "supply at least one case to import");
+    if (!unique(input.cases, c => c.key)) return fail("invalid", "case keys must be unique");
+
+    for (const c of input.cases) {
+      if (!isId(c.key) || (c.kind !== "coding" && c.kind !== "working") || !isText(c.title, 1024)) {
+        return fail("invalid", `invalid case header for ${String(c.key)}`);
+      }
+      if (c.prompt !== undefined && typeof c.prompt !== "string") return fail("invalid", `case ${c.key} prompt must be text`);
+      if (c.capture !== undefined && c.capture !== "final-message" && c.capture !== "files") return fail("invalid", `case ${c.key} capture must be final-message or files`);
+      if (c.capture === "final-message" && c.kind !== "working") return fail("invalid", `case ${c.key}: final-message capture is only valid for working tasks`);
+      if (c.outputSlot !== undefined && !isId(c.outputSlot)) return fail("invalid", `case ${c.key}: invalid outputSlot`);
+      if (c.environmentDefinitionId !== undefined && !isId(c.environmentDefinitionId)) return fail("invalid", `case ${c.key}: invalid environmentDefinitionId`);
+      if (c.kind === "coding") {
+        if (!c.repository || !isText(c.repository.remote, 2048) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(c.repository.baseline)) {
+          return fail("invalid", `coding case ${c.key} requires repository remote and full Git commit baseline`);
+        }
+      } else if (c.repository !== undefined) {
+        return fail("invalid", `working case ${c.key} must not declare a Git repository`);
+      }
+      if (!Array.isArray(c.bindings) || !c.bindings.length) return fail("invalid", `case ${c.key} requires at least one grading binding`);
+      if (!unique(c.bindings, (b: ImportedBindingInput) => b.key)) return fail("invalid", `case ${c.key} binding keys must be unique`);
+      for (const b of c.bindings) {
+        if (!isId(b.key)) return fail("invalid", `case ${c.key}: invalid binding key`);
+        if (b.answerPath !== undefined && !validPath(b.answerPath)) return fail("invalid", `case ${c.key}/${b.key}: invalid answerPath`);
+        if (!Array.isArray(b.materials)) return fail("invalid", `case ${c.key}/${b.key}: materials must be a list`);
+        if (!unique(b.materials, (m: ImportedMaterialInput) => `${m.role}:${m.path}`)) return fail("invalid", `case ${c.key}/${b.key}: duplicate material path`);
+        for (const m of b.materials) {
+          if (!["reference-answer", "hidden-test", "rubric-context"].includes(m.role) || !validPath(m.path) || !isDigest(m.digest) || typeof m.base64 !== "string") {
+            return fail("invalid", `case ${c.key}/${b.key}: invalid frozen material metadata`);
+          }
+        }
+      }
+    }
+
+    const request = {
+      requestId: input.requestId,
+      kind: "import-suite",
+      input: json(input),
+      subject: { type: "suite", id: input.suiteId ?? input.requestId },
+    };
+
+    return once<ImportedSuite>(this.deps, request, async r => {
+      const at = this.deps.now();
+      const graderCache = new Map<string, { ref: RevisionRef; content: Rule | TestGrader | ReturnType<typeof agentGrader> | BuiltinPiJudgeGrader }>();
+      const resolveEnvRef = async (envId: string, revId?: string): Promise<Outcome<RevisionRef>> => {
+        if (revId) {
+          const rev = await r.definitions.getRevision(envId, revId);
+          return rev?.kind === "environment" ? succeed(refOf(rev)) : fail("not-found", `environment revision ${envId}@${revId} not found`);
+        }
+        const def = await r.definitions.get(envId);
+        if (!def || def.kind !== "environment" || !def.head.revisionId) return fail("not-found", `published environment ${envId} not found`);
+        const rev = await r.definitions.getRevision(def.id, def.head.revisionId);
+        return rev ? succeed(refOf(rev)) : fail("not-found", `environment head revision for ${envId} is missing`);
+      };
+
+      const resolveOrPublishGrader = async (spec: ImportedGraderSpec, fallbackName: string): Promise<Outcome<{ ref: RevisionRef; strategy: "rule" | "test" | "agent"; operation?: string }>> => {
+        if (spec.type === "ref") {
+          let rev: Revision | undefined;
+          if (spec.revisionId) {
+            rev = await r.definitions.getRevision(spec.definitionId, spec.revisionId);
+          } else {
+            const def = await r.definitions.get(spec.definitionId);
+            if (def?.kind === "grader" && def.head.revisionId) rev = await r.definitions.getRevision(def.id, def.head.revisionId);
+          }
+          if (!rev || rev.kind !== "grader") return fail("not-found", `referenced grader ${spec.definitionId} does not exist`);
+          const parsed = fileRule(rev.content) ?? testGrader(rev.content) ?? agentGrader(rev.content) ?? builtinPiJudgeGrader(rev.content);
+          if (!parsed) return fail("unsupported", `referenced grader ${spec.definitionId} is not a supported suite grader`);
+          return succeed({ ref: refOf(rev), strategy: parsed.strategy, ...(parsed.strategy === "rule" ? { operation: parsed.operation } : {}) });
+        }
+
+        let content: Rule | TestGrader | BuiltinPiJudgeGrader;
+        let graderName: string;
+        if (spec.type === "rule") {
+          if (spec.operation !== "equal-file-bytes" && spec.operation !== "file-exists") return fail("invalid", "unsupported rule operation");
+          if (!isText(spec.pass, 128) || !isText(spec.fail, 128) || spec.pass === spec.fail) return fail("invalid", "rule grader requires distinct pass/fail labels");
+          content = { strategy: "rule", operation: spec.operation, scale: { form: "category", categories: [spec.pass, spec.fail] } };
+          graderName = spec.name ?? `${fallbackName}-rule`;
+        } else if (spec.type === "test") {
+          if (!commandList(spec.commands)) return fail("invalid", "test grader requires ordered command arrays");
+          const pass = spec.pass ?? "Pass";
+          const failLabel = spec.fail ?? "Fail";
+          if (!isText(pass, 128) || !isText(failLabel, 128) || pass === failLabel) return fail("invalid", "test grader requires distinct pass/fail labels");
+          const env = await resolveEnvRef(spec.environment, spec.environmentRevisionId);
+          if (!env.ok) return env;
+          content = {
+            strategy: "test",
+            environment: env.value,
+            environmentRevisionId: env.value.revisionId,
+            commands: spec.commands,
+            scale: { form: "category", categories: [pass, failLabel] },
+          };
+          graderName = spec.name ?? `${fallbackName}-test`;
+        } else if (spec.type === "builtin-pi-judge") {
+          const scale = parseScale(spec.scale);
+          if (!scale.ok) return fromRejection(scale.error);
+          if (!isText(spec.rubric, 16384)) return fail("invalid", "builtin-pi-judge requires a non-empty rubric");
+          const isolation = spec.isolation ?? "auto";
+          if (isolation !== "auto" && isolation !== "container-readonly" && isolation !== "text-no-tools") {
+            return fail("invalid", "builtin-pi-judge isolation must be auto, container-readonly or text-no-tools");
+          }
+          if (spec.provider !== undefined && !isText(spec.provider, 128)) return fail("invalid", "invalid judge provider");
+          if (spec.model !== undefined && !isText(spec.model, 256)) return fail("invalid", "invalid judge model");
+          let envRef: RevisionRef | undefined;
+          if (spec.environment) {
+            const resolvedEnv = await resolveEnvRef(spec.environment, spec.environmentRevisionId);
+            if (!resolvedEnv.ok) return resolvedEnv;
+            envRef = resolvedEnv.value;
+          }
+          const normalizedScale: BuiltinPiJudgeGrader["scale"] =
+            scale.value.form === "category"
+              ? { form: "category", categories: [...scale.value.categories] }
+              : scale.value.form === "numeric"
+                ? { form: "numeric", min: scale.value.min, max: scale.value.max }
+                : { form: "criteria" };
+          content = {
+            strategy: "agent",
+            builtin: "pi-judge",
+            isolation,
+            rubric: spec.rubric,
+            scale: normalizedScale,
+            ...(spec.provider ? { provider: spec.provider } : {}),
+            ...(spec.model ? { model: spec.model } : {}),
+            ...(envRef ? { environment: envRef, environmentRevisionId: envRef.revisionId } : {}),
+          };
+          graderName = spec.name ?? `${input.name}-pi-judge`;
+        } else {
+          return fail("invalid", "unsupported grader spec type");
+        }
+
+        const cacheKey = digestOf({ graderName, content }, this.deps.hash);
+        if (!cacheKey.ok) return fromRejection(cacheKey.error);
+        const cached = graderCache.get(cacheKey.value);
+        if (cached) {
+          return succeed({ ref: cached.ref, strategy: content.strategy, ...(content.strategy === "rule" ? { operation: content.operation } : {}) });
+        }
+
+        const graderId = this.deps.newId();
+        const created = createDefinition({ id: graderId, kind: "grader", name: graderName, at });
+        if (!created.ok) return fromRejection(created.error);
+        const published = publishRevision(created.value.state, { revisionId: this.deps.newId(), expectedSeq: 0, content: json(content), at }, this.deps.hash);
+        if (!published.ok) return fromRejection(published.error);
+        await r.definitions.create(created.value.state);
+        await r.definitions.save(published.value.state, created.value.state.version);
+        await r.definitions.addRevision(published.value.outcome);
+        const ref = refOf(published.value.outcome);
+        graderCache.set(cacheKey.value, { ref, content });
+        return succeed({ ref, strategy: content.strategy, ...(content.strategy === "rule" ? { operation: content.operation } : {}) });
+      };
+
+      const frozenCases: FrozenCase[] = [];
+      const importedCases: ImportedSuite["cases"][number][] = [];
+
+      for (const entry of input.cases) {
+        if (entry.environmentDefinitionId) {
+          const envDef = await r.definitions.get(entry.environmentDefinitionId);
+          if (!envDef || envDef.kind !== "environment" || !envDef.head.revisionId) {
+            return fail("not-found", `case ${entry.key}: environment ${entry.environmentDefinitionId} is not published`);
+          }
+        }
+        const capture = entry.capture ?? (entry.kind === "working" ? "final-message" : undefined);
+        const outputs = entry.kind === "working"
+          ? (capture === "final-message" ? finalMessageOutputs(entry.outputSlot ?? "answer") : (entry.outputSlot ? [{ key: entry.outputSlot, required: true, capture: "files" as const }] : defaultWorkingOutputs()))
+          : undefined;
+        const criteria = (entry.criteria ?? []).map(c => ({ id: c.id ?? this.deps.newId(), statement: c.statement }));
+        const taskContent: Record<string, JsonValue> = {
+          kind: entry.kind,
+          schemaVersion: 1,
+          summary: entry.title,
+          criteria,
+          ...(entry.prompt !== undefined ? { context: entry.prompt } : {}),
+          ...(outputs ? { outputs } : {}),
+          ...(entry.repository ? { repository: entry.repository } : {}),
+          ...(entry.environmentDefinitionId ? { environmentDefinitionId: entry.environmentDefinitionId } : {}),
+        };
+        const taskId = this.deps.newId();
+        const taskDef = createDefinition({ id: taskId, kind: "task", name: `${input.name}/${entry.key}`.slice(0, 256), at });
+        if (!taskDef.ok) return fromRejection(taskDef.error);
+        const taskRev = publishRevision(taskDef.value.state, { revisionId: this.deps.newId(), expectedSeq: 0, content: taskContent, at }, this.deps.hash);
+        if (!taskRev.ok) return fromRejection(taskRev.error);
+        await r.definitions.create(taskDef.value.state);
+        await r.definitions.save(taskRev.value.state, taskDef.value.state.version);
+        await r.definitions.addRevision(taskRev.value.outcome);
+        const taskRevision = refOf(taskRev.value.outcome);
+
+        const frozenBindings: Binding[] = [];
+        const importedBindings: { key: string; graderId: string; graderRevisionId: string }[] = [];
+        let hasFileMaterial = false;
+        for (const b of entry.bindings) {
+          const resolved = await resolveOrPublishGrader(b.grader, `${input.name}-${entry.key}-${b.key}`);
+          if (!resolved.ok) return resolved;
+          if (resolved.value.strategy === "rule" && !b.answerPath) {
+            return fail("invalid", `case ${entry.key}/${b.key}: rule grader requires answerPath`);
+          }
+          if (resolved.value.strategy !== "rule" && b.answerPath) {
+            return fail("invalid", `case ${entry.key}/${b.key}: non-rule grader must not set answerPath`);
+          }
+          const needsReference = resolved.value.strategy === "rule" && resolved.value.operation === "equal-file-bytes";
+          if (resolved.value.strategy !== "agent" && needsReference !== b.materials.some(m => m.role === "reference-answer")) {
+            return fail("invalid", `case ${entry.key}/${b.key}: reference answer does not match grader contract`);
+          }
+          const materials: Material[] = b.materials.map(m => {
+            if (m.fromFile) hasFileMaterial = true;
+            return {
+              role: m.role,
+              visibility: "grader" as const,
+              path: m.path,
+              ...(m.executable ? { executable: true as const } : {}),
+              digest: m.digest,
+              base64: m.base64,
+            };
+          });
+          frozenBindings.push({
+            key: b.key,
+            ...(b.answerPath ? { answerPath: b.answerPath } : {}),
+            graderRevision: resolved.value.ref,
+            materials,
+          });
+          importedBindings.push({
+            key: b.key,
+            graderId: resolved.value.ref.definitionId,
+            graderRevisionId: resolved.value.ref.revisionId,
+          });
+        }
+
+        const artifactSlot = entry.kind === "working" ? outputs?.[0]?.key : undefined;
+        frozenCases.push({
+          key: entry.key,
+          taskRevision,
+          origin: {
+            type: "direct",
+            materialOrigin: hasFileMaterial ? "file" : "inline",
+            ...(artifactSlot ? { artifactSlot } : {}),
+          },
+          bindings: frozenBindings,
+        });
+        importedCases.push({
+          key: entry.key,
+          kind: entry.kind,
+          origin: "direct",
+          taskId,
+          taskRevisionId: taskRevision.revisionId,
+          bindings: importedBindings,
+        });
+      }
+
+      const id = input.suiteId ?? this.deps.newId();
+      let definition = await r.definitions.get(id, { lock: true });
+      if (!input.suiteId) {
+        const created = createDefinition({ id, name: input.name, kind: "suite", at });
+        if (!created.ok) return fromRejection(created.error);
+        definition = created.value.state;
+        await r.definitions.create(definition);
+      }
+      if (!definition || definition.kind !== "suite") return fail("not-found", "suite does not exist");
+      const content = json({ format: "grounds.evaluation-suite/v2", name: input.name, cases: frozenCases });
+      const next = publishRevision(definition, { at, expectedSeq: input.expectedSeq, revisionId: this.deps.newId(), content }, this.deps.hash);
+      if (!next.ok) return fromRejection(next.error);
+      const revision = next.value.outcome;
+      await r.definitions.save({ ...next.value.state, name: input.name }, definition.version);
+      await r.definitions.addRevision(revision);
+      return succeed({
+        format: "grounds.evaluation-suite/v2" as const,
+        suiteId: id,
+        revisionId: revision.id,
+        seq: revision.seq,
+        digest: revision.digest,
+        caseCount: frozenCases.length,
+        cases: importedCases,
+      });
+    });
+  }
+
   private async snapshot(id: string, seq: number) {
     return this.deps.units.run("read", async r => {
       const revision = await r.definitions.getRevisionBySeq(id, seq);
@@ -236,13 +587,13 @@ export class EvaluationSuites {
     if (!binding) return fail("invalid", "select one of this case's grading bindings");
     const graderRevision = await this.deps.units.run("read", r => r.definitions.getRevision(binding.graderRevision.definitionId, binding.graderRevision.revisionId));
     const rule = graderRevision && fileRule(graderRevision.content);
-    const test = graderRevision && (testGrader(graderRevision.content) ?? agentGrader(graderRevision.content));
+    const test = graderRevision && (testGrader(graderRevision.content) ?? agentGrader(graderRevision.content) ?? builtinPiJudgeGrader(graderRevision.content));
     if (!graderRevision || !sameRef(refOf(graderRevision), binding.graderRevision) || (!rule && !test)) return fail("unsupported", "the frozen grader revision cannot be loaded");
     const delivery = await this.delivery(input.runId, input.deliveryId, repo);
     if (!delivery.ok) return delivery;
     if (!sameRef(delivery.value.taskRevision, selected.taskRevision)) return fail("conflict", "delivery uses a different task revision");
-    const frozenSource:Source=selected.source, currentSource:Source=delivery.value.source;
-    if (frozenSource.artifactSlot!==currentSource.artifactSlot) return fail("conflict","delivery does not match the frozen output slot");
+    const expectedSlot = caseArtifactSlot(selected), currentSource: Source = delivery.value.source;
+    if (expectedSlot !== currentSource.artifactSlot) return fail("conflict", "delivery does not match the frozen output slot");
     if (test) {
       const source = delivery.value.source;
       const plan = {suite:refOf(revision), caseKey:selected.key, bindingKey:binding.key, runId:input.runId,

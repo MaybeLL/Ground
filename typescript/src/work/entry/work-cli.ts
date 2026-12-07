@@ -1,4 +1,5 @@
-import { commandList } from "../application/rule-definitions.js";
+import { commandList, type JudgeIsolationMode } from "../application/rule-definitions.js";
+import { loadSuiteImportFile } from "./suite-import.js";
 // The `task`, `work` and `grade` command groups. Each action maps to one use
 // case; results are plain objects the outer envelope wraps. The operation id of
 // a call is the request identity, so repeating a call with the same
@@ -12,7 +13,7 @@ import type { Outcome, WorkApplication } from "../application/index.js";
 export const WORK_GROUPS = ["task", "work", "grade", "suite", "experiment"] as const;
 export const WORK_WRITE_ACTIONS = new Set([
   "experiment:define", "experiment:launch", "experiment:resume", "experiment:cancel", "experiment:regrade",
-  "grade:start-managed","grade:define-agent","grade:measure", "grade:resume-test","grade:resume-evaluator", "grade:define-test", "grade:define-rule", "suite:publish", "suite:measure",
+  "grade:start-managed","grade:define-agent","grade:define-pi-judge","grade:run-pi-judge","grade:measure", "grade:resume-test","grade:resume-evaluator", "grade:define-test", "grade:define-rule", "suite:publish", "suite:import", "suite:measure",
   "work:resume-managed", "work:define-agent", "work:import-trace", "work:prepare-sandbox", "work:pause-sandbox", "work:release-sandbox", "work:build-environment", "work:define-environment", "work:define-oci-environment", "work:intervene", "work:end-intervention", "work:steer", "task:create", "task:revise",
   "work:save-artifact", "work:submit-artifacts", "work:start", "work:start-run", "work:continue", "work:branch", "work:select", "work:close", "work:register", "work:transcript", "work:deliver", "work:repair", "work:stop", "work:cancel",
   "grade:request", "grade:register", "grade:stage", "grade:command", "grade:submit", "grade:stop", "grade:cancel",
@@ -36,10 +37,18 @@ const integer = (args: ParsedArgs, name: string): number => { const n = Number(n
 const requestId = (args: ParsedArgs): string => need(args, "operation-id");
 const taskOutputs = (args:ParsedArgs) => {
   const options = ["required-output","optional-output"] as const;
-  if (options.every(key=>raw(args,key) === undefined)) return {};
+  const captureRaw = text(args, "capture");
+  let capture: "final-message" | "files" | undefined;
+  if (captureRaw !== undefined) {
+    if (captureRaw !== "final-message" && captureRaw !== "files") throw validation("capture", "must be final-message or files");
+    capture = captureRaw;
+  }
+  if (options.every(key=>raw(args,key) === undefined)) {
+    return capture === "final-message" ? { outputs: [{ key: "answer", required: true, capture: "final-message" as const }] } : {};
+  }
   return {outputs:options.flatMap(key=>{
     if (raw(args,key) !== undefined) need(args,key);
-    return many(args,key).map(slot=>({key:slot,required:key === "required-output"}));
+    return many(args,key).map(slot=>({key:slot,required:key === "required-output", ...(capture ? { capture } : {})}));
   })};
 };
 const taskMaterials = (args:ParsedArgs,deps:WorkEntryDependencies) => {
@@ -129,6 +138,15 @@ async function experiment(args:ParsedArgs,action:string,app:WorkApplication,deps
       ...(raw(args,"repeat") === undefined ? {} : {repeatCount:integer(args,"repeat")}),...(raw(args,"concurrency") === undefined ? {} : {taskConcurrency:integer(args,"concurrency")})}));
     case "show": return unwrap(await app.experiments.show(need(args,"experiment")));
     case "results": return unwrap<object>(await app.experimentResults.inspect(batch()));
+    case "compare": {
+      if (!app.experimentComparison) throw validation("action", "experiment comparison is unavailable");
+      const fromFlags = many(args, "batch");
+      const fromCsv = text(args, "batches")?.split(",").map(s => s.trim()).filter(Boolean) ?? [];
+      const fromPos = args.positionals.slice(2);
+      const batchIds = [...fromFlags, ...fromCsv, ...fromPos];
+      if (batchIds.length < 2) throw validation("batch", "provide at least two --batch IDs to compare");
+      return unwrap<object>(await app.experimentComparison.compare(batchIds));
+    }
     case "member": return unwrap<object>(await app.experimentResults.inspect(batch(),need(args,"member")));
     case "resume": return unwrap(await app.members.resume(batch(),requestId(args)));
     case "cancel": return unwrap(await app.members.cancel(batch(),requestId(args)));
@@ -147,6 +165,20 @@ async function suite(args: ParsedArgs, action: string, app: WorkApplication, dep
       const suiteId = text(args, "suite");
       return unwrap(await app.suites.publish({ requestId: requestId(args), name: need(args, "name"), cases,
         ...(suiteId ? { suiteId } : {}), expectedSeq: text(args, "expected-seq") === undefined && !suiteId ? 0 : integer(args, "expected-seq") }, repo));
+    }
+    case "import": {
+      const fileArg = text(args, "file") ?? args.positionals[2];
+      if (!fileArg) throw validation("file", "provide a suite JSON/YAML file via positional path or --file");
+      const suiteId = text(args, "suite");
+      const expectedSeq = text(args, "expected-seq") === undefined && !suiteId ? 0 : integer(args, "expected-seq");
+      const loaded = loadSuiteImportFile({
+        filePath: resolve(deps.cwd, fileArg),
+        requestId: requestId(args),
+        ...(text(args, "name") ? { nameOverride: text(args, "name")! } : {}),
+        ...(suiteId ? { suiteId } : {}),
+        expectedSeq,
+      });
+      return unwrap(await app.suites.importSuite(loaded));
     }
     case "show": return unwrap(await app.suites.show(need(args, "suite"), integer(args, "revision")));
     case "list": return unwrap(await app.suites.list());
@@ -402,6 +434,41 @@ async function grade(args: ParsedArgs, action: string, app: WorkApplication, dep
         agentId:need(args,"agent"),agentRevisionId:need(args,"agent-revision"),environmentId:need(args,"environment"),environmentRevisionId:need(args,"environment-revision"),
         ...(graderId ? {graderId} : {}),expectedSeq:graderId || raw(args,"expected-seq")!==undefined ? integer(args,"expected-seq") : 0}));
     }
+    case "run-pi-judge": {
+      if (!app.piJudge) throw validation("action", "built-in pi judge is unavailable");
+      const policy = text(args, "runtime") as RuntimePolicy | undefined;
+      if (policy !== undefined && policy !== "auto" && policy !== "microsandbox" && policy !== "docker") {
+        throw validation("runtime", "must be auto, microsandbox or docker");
+      }
+      const timeoutMs = raw(args, "timeout-ms") !== undefined ? integer(args, "timeout-ms") : undefined;
+      return unwrap(await app.piJudge.run({
+        gradingId: grading(),
+        ...(policy ? { runtimePolicy: policy } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      }));
+    }
+    case "define-pi-judge": {
+      let scale: import("../domain/index.js").JsonValue;
+      try { scale = JSON.parse(deps.readFile(need(args, "scale"))); } catch { throw validation("scale", "expected a JSON scale file"); }
+      const graderId = text(args, "grader");
+      const isolation = text(args, "isolation") as JudgeIsolationMode | undefined;
+      if (isolation !== undefined && isolation !== "auto" && isolation !== "container-readonly" && isolation !== "text-no-tools") {
+        throw validation("isolation", "must be auto, container-readonly or text-no-tools");
+      }
+      return unwrap(await app.rules.publishBuiltinPiJudge({
+        requestId: requestId(args),
+        name: need(args, "name"),
+        rubric: need(args, "rubric"),
+        scale,
+        ...(isolation ? { isolation } : {}),
+        ...(text(args, "provider") ? { provider: text(args, "provider")! } : {}),
+        ...(text(args, "model") ? { model: text(args, "model")! } : {}),
+        ...(text(args, "environment") ? { environmentId: text(args, "environment")! } : {}),
+        ...(text(args, "environment-revision") ? { environmentRevisionId: text(args, "environment-revision")! } : {}),
+        ...(graderId ? { graderId } : {}),
+        expectedSeq: graderId || raw(args, "expected-seq") !== undefined ? integer(args, "expected-seq") : 0,
+      }));
+    }
     case "define-test": {
       let commands: unknown;
       try { commands = JSON.parse(deps.readFile(need(args, "commands"))); }
@@ -451,17 +518,19 @@ async function grade(args: ParsedArgs, action: string, app: WorkApplication, dep
 export const workHelp = (): string => [
   "grounds experiment define --name NAME --suite ID --revision N --agent ID --agent-revision REV [--repo PATH --overrides FILE]",
   "grounds experiment launch --experiment ID [--repeat N --concurrency N] | experiment show --experiment ID",
-  "grounds experiment results|resume|cancel --batch ID | experiment member --batch ID --member KEY | experiment regrade --batch ID --member KEY --binding KEY",
+  "grounds experiment results|resume|cancel --batch ID | experiment compare --batch B1 --batch B2 [--batch B3...] | experiment member --batch ID --member KEY | experiment regrade --batch ID --member KEY --binding KEY",
   "grounds grade measure --run RUN --delivery ID --grader ID --grader-revision ID --answer-path PATH [--reference-run RUN --reference-delivery ID --reference-path PATH]",
   "grounds grade test-status|resume-test --grading ID | grade test-output --grading ID --step N --stream stdout|stderr --chunk N",
   "grounds grade define-agent --name NAME --agent ID --agent-revision REV --environment ID --environment-revision REV --rubric TEXT --scale FILE",
+  "grounds grade define-pi-judge --name NAME --rubric TEXT --scale FILE [--isolation auto|container-readonly|text-no-tools --provider P --model M --environment ID --environment-revision REV] | grade run-pi-judge --grading ID [--runtime auto|microsandbox|docker --timeout-ms N]",
   "grounds grade start-managed --grading ID --agent ID --agent-revision REV --environment ID --environment-revision REV [--repo PATH]",
   "grounds grade evaluator-status|resume-evaluator --grading ID | grade evaluator-evidence --grading ID --stream raw|events|output|stderr|blind-raw|blind-events|blind-output|blind-stderr --chunk N",
   "grounds grade define-test --name NAME --commands FILE --environment ID --environment-revision REV --pass LABEL --fail LABEL",
   "grounds grade define-rule --name NAME --rule equal-file-bytes|file-exists --pass LABEL --fail LABEL [--grader ID --expected-seq N]",
   "grounds suite publish --name NAME --cases-file FILE [--suite ID --expected-seq N] [--repo PATH]",
+  "grounds suite import <FILE> [--name NAME --suite ID --expected-seq N]",
   "grounds suite show --suite ID --revision N | suite list | suite measure --suite ID --revision N --case KEY [--binding KEY] --run RUN --delivery ID [--repo PATH]",
-  "grounds task create [--kind coding|working] [--materials FILE] [--required-output KEY... --optional-output KEY...] --title TEXT --criterion TEXT... [--context TEXT] [--environment ID] [--repo-remote URL --baseline REF]",
+  "grounds task create [--kind coding|working] [--capture final-message|files] [--materials FILE] [--required-output KEY... --optional-output KEY...] --title TEXT --criterion TEXT... [--context TEXT] [--environment ID] [--repo-remote URL --baseline REF]",
   "grounds task revise --task ID --expected-seq N --title TEXT --criterion [ID: ]TEXT... | task show --task ID [--revision N] | task list",
   "grounds work define-agent --name NAME --provider codex|claude-code|pi [--model MODEL] [--agent ID --expected-seq N]",
   "grounds work start --task ID --mode managed --agent ID [--agent-revision REV --repo PATH] | work managed-status|resume-managed --run RUN",

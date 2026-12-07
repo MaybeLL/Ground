@@ -6,7 +6,7 @@ import type {ArchiveRepairs} from "./archive-repairs.js";
 import {casesOf} from "./evaluation-suites.js";
 import {readExperiment} from "./experiment-plans.js";
 import {once,type RequestContext} from "./requests.js";
-import {agentGrader,fileRule,testGrader} from "./rule-definitions.js";
+import {agentGrader,builtinPiJudgeGrader,fileRule,testGrader} from "./rule-definitions.js";
 import {admitTestMeasurement,markGradingActive,type AcceptedTest} from "./test-measurements.js";
 import {fail,fromRejection,succeed} from "./outcome.js";
 
@@ -43,11 +43,11 @@ export class ExperimentGrading {
     if (!binding || !revision || !sameRef(refOf(revision),binding.graderRevision)) return fail("conflict","frozen grader identity changed");
     const admission = await r.intents.findByRequest(member.taskRunRequestId);
     const run = admission?.kind === "start-experiment-member" && await r.taskRuns.get(admission.subject.id);
-    const {item:target,unknown}=await selectCaseTarget(r,run || undefined,item.source.artifactSlot,this.ctx.hash);
+    const {item:target,unknown}=await selectCaseTarget(r,run || undefined,item.artifactSlot ?? item.source?.artifactSlot,this.ctx.hash);
     if (!target && unknown) return fail("unavailable","a frozen member artifact cannot be resolved");
     if (!run || !target || !sameRef(run.taskRevision,item.task)) return fail("conflict","member has no matching delivery");
     const origin:GradingOrigin = {type:"member",experimentRunId:batch.id,caseKey:member.caseKey,repeatIndex:member.repeatIndex,requirementKey:requirement.key};
-    const test = testGrader(revision.content) ?? agentGrader(revision.content), rule = fileRule(revision.content);
+    const test = testGrader(revision.content) ?? agentGrader(revision.content) ?? builtinPiJudgeGrader(revision.content), rule = fileRule(revision.content);
     if (test) {
       const commit = target.type==="artifact" ? null : this.archive.recordedCommit(target);
       if (commit===undefined) return fail("invalid","member has no Git receipt");

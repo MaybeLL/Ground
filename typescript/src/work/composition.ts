@@ -6,8 +6,9 @@ import {ManagedEvaluators} from "./application/managed-evaluators.js";
 import { createHash } from "node:crypto";
 import { newUUIDv7 } from "../identity.js";
 import type { SQLStore } from "../sql-store.js";
-import { DockerRuntimeV2Adapter, GitTagArchive, GitWorktrees, MicrosandboxAdapter, probeDocker, probeMicrosandbox, SqlWorkUnitOfWork } from "./adapters/index.js";
+import { DockerRuntimeV2Adapter, GitTagArchive, GitWorktrees, MicrosandboxAdapter, PiJudgeRunner, probeDocker, probeMicrosandbox, SqlWorkUnitOfWork } from "./adapters/index.js";
 import { ContainerIntervention } from "./application/container-intervention.js";
+import { PiJudgeService } from "./application/pi-judge.js";
 import { RuntimeRouter } from "./application/runtime-router.js";
 import { DurableSandboxLauncher } from "./adapters/devcontainer/launch.js";
 import {DevcontainerBuilds} from "./adapters/devcontainer/build.js";
@@ -32,6 +33,7 @@ import { RetainedSetup } from "./application/retained-setup.js";
 import { AgentDefinitions } from "./application/agent-definitions.js";
 import { RuleDefinitions } from "./application/rule-definitions.js";
 import { ExperimentPlans } from "./application/experiment-plans.js";
+import { ExperimentComparison } from "./application/experiment-comparison.js";
 import { ExperimentResults } from "./application/experiment-results.js";
 import { ExperimentGrading } from "./application/experiment-grading.js";
 import { ExperimentMembers } from "./application/experiment-members.js";
@@ -84,5 +86,13 @@ export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedT
     { backend: "docker", runtime: new DockerRuntimeV2Adapter(), probe: () => probeDocker() },
   ]);
   const intervention = new ContainerIntervention({ ctx: context, router: runtimeRouter, ledgerId });
-  return { evaluators,artifacts,experiments,members,experimentResults:new ExperimentResults(context),tests,testDriver,workers,driver,agents, traces:new ProviderTraces(context,new ProviderTraceCapture()), lifecycle, sandboxes, environments, runtimeRouter, intervention, rules, suites, repairs, tasks: new TaskDefinitions(shared), exec, grading: new Grading(shared), delivery };
+  const piJudgeRunner = new PiJudgeRunner({
+    selectRuntime: async (env, policy) => {
+      const selected = await runtimeRouter.select({ environment: env, policy: policy ?? "auto" });
+      if (!selected.ok) throw new Error(selected.error.message);
+      return { backend: selected.value.backend, isolation: selected.value.isolation, runtime: selected.value.runtime };
+    },
+  });
+  const piJudge = new PiJudgeService({ ctx: context, executor: piJudgeRunner, ledgerId });
+  return { evaluators,artifacts,experiments,members,experimentResults:new ExperimentResults(context),experimentComparison:new ExperimentComparison(context),tests,testDriver,workers,driver,agents, traces:new ProviderTraces(context,new ProviderTraceCapture()), lifecycle, sandboxes, environments, runtimeRouter, intervention, piJudge, rules, suites, repairs, tasks: new TaskDefinitions(shared), exec, grading: new Grading(shared), delivery };
 }

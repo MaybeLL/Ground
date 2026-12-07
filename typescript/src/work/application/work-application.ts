@@ -8,6 +8,7 @@ export interface WorkApplication {
   readonly evaluators:import("./managed-evaluators.js").ManagedEvaluators;
   readonly artifacts:import("./artifacts.js").Artifacts;
   readonly experimentResults:import("./experiment-results.js").ExperimentResults;
+  readonly experimentComparison?: import("./experiment-comparison.js").ExperimentComparison;
   readonly experiments:import("./experiment-plans.js").ExperimentPlans;
   readonly members:import("./experiment-members.js").ExperimentMembers;
   readonly tests: import("./test-execution.js").TestExecution;
@@ -18,6 +19,7 @@ export interface WorkApplication {
   readonly environments: import("./environment-definitions.js").EnvironmentDefinitions;
   readonly runtimeRouter?: import("./runtime-router.js").RuntimeRouter;
   readonly intervention?: import("./container-intervention.js").ContainerIntervention;
+  readonly piJudge?: import("./pi-judge.js").PiJudgeService;
   readonly lifecycle: import("./sandbox-lifecycle.js").SandboxLifecycle;
   readonly sandboxes: import("./sandbox-provisioning.js").SandboxProvisioning;
   readonly suites: import("./evaluation-suites.js").EvaluationSuites;

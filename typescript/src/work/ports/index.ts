@@ -10,3 +10,4 @@ export * from "./agent-provider.js";
 export * from "./evidence.js";
 export * from "./managed-process.js";
 export * from "./test-process.js";
+export * from "./pi-judge.js";

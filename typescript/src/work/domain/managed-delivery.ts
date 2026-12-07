@@ -3,6 +3,15 @@ import type {OutputSlot,TaskKind} from "./definitions.js";
 export type ArtifactDeclaration = {slot:string;files:{path:string;source:string}[]};
 export type ManagedDeclaration = {commit?:string;artifacts:ArtifactDeclaration[]};
 
+/** True when a working task captures the provider's natural final message
+ * directly as an immutable `answer.md` artifact instead of requiring a JSON
+ * file-manifest wrapper. */
+export function finalMessageSlot(kind: TaskKind, slots: readonly OutputSlot[]): OutputSlot | undefined {
+  if (kind !== "working" || slots.length !== 1) return undefined;
+  const only = slots[0]!;
+  return only.capture === "final-message" ? only : undefined;
+}
+
 const object = (value:unknown):value is Record<string,unknown>=>!!value && typeof value==="object" && !Array.isArray(value);
 export function outputPath(value:unknown):value is string {
   return typeof value==="string" && !/[\uD800-\uDFFF]/u.test(value) && !value.includes("\\") && !/[\u0000-\u001f]/u.test(value) &&

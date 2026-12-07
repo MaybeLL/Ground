@@ -1,8 +1,8 @@
 import {archiveFiles,readArtifact} from "./artifacts.js";
 import type {CapturedArtifacts} from "../ports/index.js";
 import { acquireLease, authorizeBridge, beginExecution, parseTaskContent, claimRunner, concludeRound, confirmExecutionStopped, digestOf,
-  blockArchive, retryArchive, executionHostLost, interruptExecution, failExecutionInfrastructure, failInfrastructure, isExecutionTerminal, isTerminal, prepareExecution, providerEnded, recordReceipt, registerManagedWorker, requestExecutionCancel,
-  returnLease, start, submitManifest, workerStopped, type AgentExecution, type Decision, type FrozenTrace, type Result, type Sandbox, type TaskRun } from "../domain/index.js";
+  blockArchive, retryArchive, executionHostLost, interruptExecution, failExecutionInfrastructure, failInfrastructure, isExecutionTerminal, isTerminal, prepareExecution, providerEnded, recordExecutionMetrics, recordReceipt, registerManagedWorker, requestExecutionCancel,
+  returnLease, start, submitManifest, workerStopped, type AgentExecution, type Decision, type ExecutionMetrics, type FrozenTrace, type Result, type Sandbox, type TaskRun } from "../domain/index.js";
 import type { CapturedTrace, EvidenceRef, EvidenceSource, WorkRepositories } from "../ports/index.js";
 import type { AgentSettings, ManagedTask } from "./agent-definitions.js";
 import { fail, fromRejection, succeed, type Outcome } from "./outcome.js";
@@ -127,6 +127,16 @@ export class ManagedWorkers {
       if (!message.ok) return fromRejection(message.error);
       const trajectory = recordReceipt(message.value.state, {kind: "trajectory", ref: "sql-evidence:" + trace.raw.digest, at});
       if (!trajectory.ok) return fromRejection(trajectory.error);
+      const startedMs = Date.parse(exec.createdAt);
+      const endedMs = Date.parse(at);
+      const wallDurationMs = Number.isFinite(startedMs) && Number.isFinite(endedMs) ? Math.max(0, endedMs - startedMs) : 0;
+      const usage = trace.descriptor.usage;
+      const metrics: ExecutionMetrics = {
+        wallDurationMs,
+        ...(usage ?? { usageCoverage: "unavailable" as const, reportedTurns: 0 }),
+      };
+      const withMetrics = recordExecutionMetrics(trajectory.value.state, { metrics, at });
+      if (!withMetrics.ok) return fromRejection(withMetrics.error);
       const text = await r.evidence.put(output), errors = await r.evidence.put(stderr);
       await r.evidence.put(trace.raw);
       await r.evidence.put(trace.events);
@@ -143,6 +153,7 @@ export class ManagedWorkers {
       await r.executions.save(ended.value.state, exec.version);
       await r.executions.save(message.value.state, ended.value.state.version);
       await r.executions.save(trajectory.value.state, message.value.state.version);
+      await r.executions.save(withMetrics.value.state, trajectory.value.state.version);
       await r.intents.save({...intent, payload: {...job, trace: trace.descriptor, output: text, stderr: errors, ...(artifactItems.length ? {artifactItems} : {}), ...(claim ? {claim} : {}), rejected},
         updatedAt: at, version: intent.version + 1}, intent.version);
       return succeed({});
