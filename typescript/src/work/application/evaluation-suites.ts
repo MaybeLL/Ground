@@ -5,7 +5,8 @@ import {EvaluationFiles,type SelectedArchive} from "./evaluation-files.js";
 import { createDefinition, createGrading, digestOf, finalMessageOutputs, defaultWorkingOutputs, isDigest, isId, isText, parseScale, publishRevision, refOf, sameRef, submitGrade, unique, type DeliveryItem, type GradingOrigin, type JsonValue, type OutputCaptureMode, type Revision, type RevisionRef, type TaskKind } from "../domain/index.js";
 import { GRADING_REQUEST_COUNTER, type CodeArchivePort, type WorkRepositories } from "../ports/index.js";
 import type { ArchiveRepairs } from "./archive-repairs.js";
-import { admitTestMeasurement, type AcceptedTest } from "./test-measurements.js";
+import {workerTraceMaterials} from "./grading.js";
+import {admitTestMeasurement, type AcceptedTest} from "./test-measurements.js";
 import { agentGrader, builtinPiJudgeGrader, commandList, testGrader, fileRule, resolveRule, resolveSuiteGrader, type BuiltinPiJudgeGrader, type GraderSelection, type JudgeIsolationMode, type PiSourcePolicy, type Rule, type TestGrader, type TraceInclusion } from "./rule-definitions.js";
 import { fail, fromRejection, succeed, type Outcome } from "./outcome.js";
 import { once, type RequestContext } from "./requests.js";
@@ -18,7 +19,7 @@ export type CaseOrigin =
   | { readonly type: "direct"; readonly materialOrigin: "inline" | "file"; readonly artifactSlot?: string }
   | ({ readonly type: "historical" } & Source);
 export type Material = { role: "reference-answer" | "hidden-test" | "rubric-context"; visibility: "grader"; path: string; blob?: string; executable?: true; digest: string; base64: string };
-export type Binding = { key: string; answerPath?: string; graderRevision: RevisionRef; materialSource?: Source; materials: Material[] };
+export type Binding = { key: string; answerPath?: string; includeTrace?: TraceInclusion; graderRevision: RevisionRef; materialSource?: Source; materials: Material[] };
 export type FrozenCase = { key: string; taskRevision: RevisionRef; origin?: CaseOrigin; source?: Source; bindings: Binding[] };
 type Published = { suiteId: string; revisionId: string; seq: number; digest: string; caseCount: number };
 export type ImportedMaterialInput = {
@@ -37,6 +38,7 @@ export type ImportedGraderSpec =
 export type ImportedBindingInput = {
   readonly key: string;
   readonly answerPath?: string;
+  readonly includeTrace?: TraceInclusion;
   readonly grader: ImportedGraderSpec;
   readonly materials: readonly ImportedMaterialInput[];
 };
@@ -256,6 +258,9 @@ export class EvaluationSuites {
       for (const b of c.bindings) {
         if (!isId(b.key)) return fail("invalid", `case ${c.key}: invalid binding key`);
         if (b.answerPath !== undefined && !validPath(b.answerPath)) return fail("invalid", `case ${c.key}/${b.key}: invalid answerPath`);
+        if (b.includeTrace !== undefined && b.includeTrace !== "none" && b.includeTrace !== "events" && b.includeTrace !== "raw") {
+          return fail("invalid", `case ${c.key}/${b.key}: includeTrace must be none, events or raw`);
+        }
         if (!Array.isArray(b.materials)) return fail("invalid", `case ${c.key}/${b.key}: materials must be a list`);
         if (!unique(b.materials, (m: ImportedMaterialInput) => `${m.role}:${m.path}`)) return fail("invalid", `case ${c.key}/${b.key}: duplicate material path`);
         for (const m of b.materials) {
@@ -448,6 +453,7 @@ export class EvaluationSuites {
           frozenBindings.push({
             key: b.key,
             ...(b.answerPath ? { answerPath: b.answerPath } : {}),
+            ...(b.includeTrace ? { includeTrace: b.includeTrace } : {}),
             graderRevision: resolved.value.ref,
             materials,
           });
@@ -600,8 +606,13 @@ export class EvaluationSuites {
       const source = delivery.value.source;
       const plan = {suite:refOf(revision), caseKey:selected.key, bindingKey:binding.key, runId:input.runId,
         deliveryId:input.deliveryId, commit:source.commit, archiveId:source.archiveId, receipt:source.archiveReceipt, repository:repo};
-      const materials = binding.materials.map((m, ordinal) => ({id:"suite-material-" + ordinal, digest:m.digest}));
-      return once(this.deps, request, r => admitTestMeasurement(this.deps, r, plan, delivery.value.item, test, binding.graderRevision, materials));
+      const baseMaterials = binding.materials.map((m, ordinal) => ({id:"suite-material-" + ordinal, digest:m.digest}));
+      const effectiveTrace: TraceInclusion = binding.includeTrace ?? ("builtin" in test ? (test.includeTrace ?? "none") : "none");
+      return once(this.deps, request, async r => {
+        const run = effectiveTrace !== "none" ? await r.taskRuns.get(input.runId) : undefined;
+        const traceMats = run && effectiveTrace !== "none" ? await workerTraceMaterials(r, run, effectiveTrace) : [];
+        return admitTestMeasurement(this.deps, r, plan, delivery.value.item, test, binding.graderRevision, [...baseMaterials, ...traceMats]);
+      });
     }
     if (!rule) return fail("unsupported", "the selected rule is unavailable");
     const expected = binding.materials.find(m => m.role === "reference-answer");

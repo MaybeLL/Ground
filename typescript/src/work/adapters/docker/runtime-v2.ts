@@ -2,6 +2,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { hostname } from "node:os";
 import { promisify } from "node:util";
+import { KeyedMutex } from "../keyed-mutex.js";
 import {
   SandboxRuntimeError,
   type JobLaunchSpec,
@@ -67,7 +68,7 @@ export interface DockerRuntimeV2Options {
 export class DockerRuntimeV2Adapter implements SandboxRuntimeV2 {
   private readonly docker: string;
   private readonly hostId: string;
-  private readonly locks = new Map<string, Promise<unknown>>();
+  private readonly mutex = new KeyedMutex();
   private readonly jobs = new Map<string, ManagedJob>();
   private jobSeq = 0;
 
@@ -88,26 +89,15 @@ export class DockerRuntimeV2Adapter implements SandboxRuntimeV2 {
         isolation: "shared-kernel",
         supportsLiveFork: false,
         supportsSecretProxy: false,
-        supportsDevcontainer: true,
+        // `grounds.devcontainer/v1` is executed by legacy `DevcontainerRuntime`, not this OCI v2 adapter.
+        supportsDevcontainer: false,
         supportsDetachedJobAttach: true,
       },
     };
   }
 
   async exclusive<T>(owner: RuntimeOwner, fn: () => Promise<T>): Promise<T> {
-    const key = `${owner.ledgerId}\0${owner.sandboxId}`;
-    const prev = this.locks.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    const tail = prev.then(() => gate, () => gate);
-    this.locks.set(key, tail);
-    await prev.catch(() => {});
-    try {
-      return await fn();
-    } finally {
-      release();
-      if (this.locks.get(key) === tail) this.locks.delete(key);
-    }
+    return this.mutex.run(`${owner.ledgerId}\0${owner.sandboxId}`, fn);
   }
 
   async ensureUp(owner: RuntimeOwner, spec: SandboxLaunchSpec): Promise<RuntimeInstance> {
@@ -273,8 +263,9 @@ export class DockerRuntimeV2Adapter implements SandboxRuntimeV2 {
     }
     const inspected = await this.requireRunning(owner, instanceId);
     const jobId = `djob_${++this.jobSeq}`;
+    const needsStdin = spec.mode === "interactive" || spec.stdinText !== undefined;
     const argv: string[] = ["exec"];
-    if (spec.mode === "interactive") argv.push("-i");
+    if (needsStdin) argv.push("-i");
     if (spec.cwd) argv.push("-w", spec.cwd);
     if (spec.env) {
       for (const [k, v] of Object.entries(spec.env)) argv.push("-e", `${k}=${v}`);
@@ -282,8 +273,11 @@ export class DockerRuntimeV2Adapter implements SandboxRuntimeV2 {
     argv.push(instanceId, ...spec.argv);
 
     const child = spawn(this.docker, argv, {
-      stdio: [spec.mode === "interactive" ? "pipe" : "ignore", "pipe", "pipe"],
+      stdio: [needsStdin ? "pipe" : "ignore", "pipe", "pipe"],
     });
+    if (spec.mode === "headless" && spec.stdinText !== undefined) {
+      child.stdin?.end(spec.stdinText, "utf8");
+    }
 
     const job: ManagedJob = {
       jobId,

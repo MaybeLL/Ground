@@ -68,6 +68,7 @@ function parsePiUsage(message: ObjectValue): UsageEventData | undefined {
 export const piProvider: AgentProvider = {
   name: "pi",
   capabilities,
+  promptInput: "arg",
   command(model, role) {
     return [
       ...PI_BASE_FLAGS,

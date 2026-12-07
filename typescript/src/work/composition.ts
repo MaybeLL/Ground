@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { newUUIDv7 } from "../identity.js";
 import type { SQLStore } from "../sql-store.js";
 import { DockerRuntimeV2Adapter, GitTagArchive, GitWorktrees, HostRuntimeAdapter, MicrosandboxAdapter, PiJudgeRunner, probeDocker, probeHostRuntime, probeMicrosandbox, SqlWorkUnitOfWork } from "./adapters/index.js";
+import { QuickRunWorkflow } from "./driver/quick-run.js";
 import { SandboxV2TaskRunner } from "./driver/sandbox-v2-task-runner.js";
 import { ContainerIntervention } from "./application/container-intervention.js";
 import { PiJudgeService } from "./application/pi-judge.js";
@@ -45,7 +46,7 @@ import { ArchiveRepairs } from "./application/archive-repairs.js";
 import { CodeDelivery, Grading, TaskDefinitions, TaskExecution, type WorkApplication } from "./application/index.js";
 
 /** The work model over a ledger, with the real clock, identifiers, hash and git. */
-export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedTaskDriver;testDriver:TestGradingDriver;v2Driver:SandboxV2TaskRunner} {
+export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedTaskDriver;testDriver:TestGradingDriver;v2Driver:SandboxV2TaskRunner;quickRun:QuickRunWorkflow} {
   const units = new SqlWorkUnitOfWork(store);
   const archive = new GitTagArchive();
   const shared = { units, clock: { now: () => new Date().toISOString() }, ids: { next: newUUIDv7 }, hash: (text: string) => createHash("sha256").update(text).digest("hex") };
@@ -75,7 +76,7 @@ export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedT
     capture: bytes => ({ digest: "sha256:" + createHash("sha256").update(bytes).digest("hex"), base64: Buffer.from(bytes).toString("base64") }) });
   const rules = new RuleDefinitions(context);
   const builds=new DevcontainerBuilds(ledgerId);
-  const environments = new EnvironmentDefinitions(context,pinnedConfig,builds.build.bind(builds));
+  const environments = new EnvironmentDefinitions(context,pinnedConfig,builds.build.bind(builds),runtimeRouter);
   const delivery = new CodeDelivery({ context,units, exec, archive, repairs, ledgerId, materials:new MaterialWorkspaces(), worktrees: new GitWorktrees() });
   const sandboxes = new SandboxProvisioning({ ...managed, delivery }, recovery);
   const workers=new ManagedWorkers({...context,lifecycle});
@@ -89,6 +90,7 @@ export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedT
   const members = new ExperimentMembers(context,agents,new ExperimentGrading(context,archive,repairs));
   const intervention = new ContainerIntervention({ ctx: context, router: runtimeRouter, ledgerId });
   const piJudgeRunner = new PiJudgeRunner({
+    archive,
     selectRuntime: async (env, policy) => {
       const selected = await runtimeRouter.select({ environment: env, policy: policy ?? "auto" });
       if (!selected.ok) throw new Error(selected.error.message);
@@ -106,5 +108,7 @@ export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedT
     now: shared.clock.now,
     newId: newUUIDv7,
   });
-  return { evaluators,artifacts,experiments,members,experimentResults:new ExperimentResults(context),experimentComparison:new ExperimentComparison(context),tests,testDriver,workers,driver,v2Driver,agents, traces:new ProviderTraces(context,new ProviderTraceCapture()), lifecycle, sandboxes, environments, runtimeRouter, intervention, piJudge, rules, suites, repairs, tasks: new TaskDefinitions(shared), exec, grading: new Grading(shared), delivery };
+  const tasks = new TaskDefinitions(shared);
+  const quickRun = new QuickRunWorkflow({ environments, agents, tasks, exec, v2Driver });
+  return { evaluators,artifacts,experiments,members,experimentResults:new ExperimentResults(context),experimentComparison:new ExperimentComparison(context),tests,testDriver,workers,driver,v2Driver,quickRun,agents, traces:new ProviderTraces(context,new ProviderTraceCapture()), lifecycle, sandboxes, environments, runtimeRouter, intervention, piJudge, rules, suites, repairs, tasks, exec, grading: new Grading(shared), delivery };
 }

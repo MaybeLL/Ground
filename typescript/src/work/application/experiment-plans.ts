@@ -3,6 +3,7 @@ import {parseTaskContent} from "../domain/index.js";
 import {parseGraderContent, digestOf, isText, launchExperimentRun, refOf, sameRef, type RevisionRef} from "../domain/index.js";
 import type {WorkRepositories} from "../ports/index.js";
 import {caseArtifactSlot, caseHistoricalSource, casesOf} from "./evaluation-suites.js";
+import {builtinPiJudgeGrader, type TraceInclusion} from "./rule-definitions.js";
 import {runEnvironment} from "./environment-definitions.js";
 import {once, type RequestContext} from "./requests.js";
 import {fail, fromRejection, succeed} from "./outcome.js";
@@ -10,7 +11,7 @@ import type {ArchiveRepairs} from "./archive-repairs.js";
 
 type Pinned = {[K in keyof RevisionRef]:RevisionRef[K]};
 type ArchiveSource = {runId:string;deliveryId:string;receipt:string;commit:string|null;artifactSlot?:string};
-type Requirement = {key:string;grader:Pinned;scale:{form:"numeric";min:number;max:number} | {form:"criteria"} | {form:"category";categories:string[]};materials:{id:string;digest:string}[]};
+type Requirement = {key:string;grader:Pinned;scale:{form:"numeric";min:number;max:number} | {form:"criteria"} | {form:"category";categories:string[]};materials:{id:string;digest:string}[];includeTrace?:TraceInclusion};
 type CasePlan = {key:string;task:Pinned;environment?:Pinned;source?:ArchiveSource;artifactSlot?:string;materialSources:ArchiveSource[];
   repository:{repositoryPath:string;baseline:string;remote:string}|{repositoryPath:string;baseline:null;remote:null};requirements:Requirement[]};
 export type ExperimentPlan = {id:string;name:string;suite:Pinned;agent:Pinned;cases:CasePlan[];createdAt:string};
@@ -95,10 +96,12 @@ export class ExperimentPlans {
           if (!revision || !sameRef(refOf(revision),binding.graderRevision)) return fail("conflict","frozen grading requirement is missing");
           const parsed = parseGraderContent(revision.content);
           if (!parsed.ok) return fromRejection(parsed.error);
+          const piGrader = builtinPiJudgeGrader(revision.content);
+          const includeTrace = binding.includeTrace ?? piGrader?.includeTrace;
           const reference = binding.materials.find(m=>m.role === "reference-answer");
           const materials = parsed.value.strategy !== "rule" ? binding.materials.map((m,ordinal)=>({id:"suite-material-"+ordinal,digest:m.digest})) :
             [...(reference ? [{id:"reference-answer",digest:reference.digest}] : []),{id:"suite-snapshot",digest:suite.digest}];
-          requirements.push({key:binding.key,grader:{...binding.graderRevision},scale:parsed.value.scale.form === "category" ? {form:"category",categories:[...parsed.value.scale.categories]} : {...parsed.value.scale},materials});
+          requirements.push({key:binding.key,grader:{...binding.graderRevision},scale:parsed.value.scale.form === "category" ? {form:"category",categories:[...parsed.value.scale.categories]} : {...parsed.value.scale},materials,...(includeTrace && includeTrace !== "none" ? {includeTrace} : {})});
         }
         const historicalSource = caseHistoricalSource(item);
         const artifactSlot = caseArtifactSlot(item);

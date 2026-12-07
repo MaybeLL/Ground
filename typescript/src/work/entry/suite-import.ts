@@ -219,6 +219,10 @@ export function loadSuiteImportFile(params: {
   const defaultKind = defaults.kind as TaskKind | undefined;
   const defaultCapture = defaults.capture as OutputCaptureMode | undefined;
   const defaultEnvironment = typeof defaults.environment === "string" ? defaults.environment : undefined;
+  const defaultIncludeTrace = defaults.includeTrace as TraceInclusion | undefined;
+  if (defaultIncludeTrace !== undefined && defaultIncludeTrace !== "none" && defaultIncludeTrace !== "events" && defaultIncludeTrace !== "raw") {
+    throw validation("defaults.includeTrace", "must be none, events or raw");
+  }
   const defaultGrader = defaults.grader !== undefined ? parseGraderSpec(defaults.grader, baseDir, "defaults.grader") : undefined;
 
   if (!Array.isArray(doc.cases) || !doc.cases.length) {
@@ -281,9 +285,14 @@ export function loadSuiteImportFile(params: {
           : defaultGrader;
         if (!grader) throw validation(`${bPrefix}.grader`, "binding requires a grader or defaults.grader");
         const bindingMaterials = [...caseMaterials, ...collectMaterials(rawBinding, baseDir, bPrefix)];
+        const bindingTrace = (rawBinding.includeTrace ?? entry.includeTrace ?? defaultIncludeTrace) as TraceInclusion | undefined;
+        if (bindingTrace !== undefined && bindingTrace !== "none" && bindingTrace !== "events" && bindingTrace !== "raw") {
+          throw validation(`${bPrefix}.includeTrace`, "must be none, events or raw");
+        }
         bindings.push({
           key: rawBinding.key,
           ...(typeof rawBinding.answerPath === "string" ? { answerPath: rawBinding.answerPath } : {}),
+          ...(bindingTrace ? { includeTrace: bindingTrace } : {}),
           grader,
           materials: bindingMaterials,
         });
@@ -293,9 +302,14 @@ export function loadSuiteImportFile(params: {
         ? parseGraderSpec(entry.grader, baseDir, `${prefix}.grader`)
         : defaultGrader;
       if (!grader) throw validation(`${prefix}.grader`, "case requires a grader or defaults.grader");
+      const caseTrace = (entry.includeTrace ?? defaultIncludeTrace) as TraceInclusion | undefined;
+      if (caseTrace !== undefined && caseTrace !== "none" && caseTrace !== "events" && caseTrace !== "raw") {
+        throw validation(`${prefix}.includeTrace`, "must be none, events or raw");
+      }
       bindings.push({
         key: typeof entry.bindingKey === "string" ? entry.bindingKey : "default",
         ...(typeof entry.answerPath === "string" ? { answerPath: entry.answerPath } : {}),
+        ...(caseTrace ? { includeTrace: caseTrace } : {}),
         grader,
         materials: caseMaterials,
       });

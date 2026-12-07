@@ -4,14 +4,13 @@ import {
   executionAutonomy,
   isId,
   isText,
-  parseEnvironmentContent,
   type AutonomyLevel,
   type InterventionKind,
   type InterventionRecord,
   type IsolationLevel,
   type RuntimeBackend,
 } from "../domain/index.js";
-import type { LogChunk, RuntimeOwner, RuntimePolicy, SandboxRuntimeV2, TerminalSession } from "../ports/index.js";
+import type { LogChunk, RuntimeOwner, SandboxRuntimeV2, TerminalSession } from "../ports/index.js";
 import { fail, fromRejection, succeed, type Outcome } from "./outcome.js";
 import { once, type RequestContext } from "./requests.js";
 import type { RuntimeRouter } from "./runtime-router.js";
@@ -54,7 +53,7 @@ export interface OpenedShell {
 
 export interface ContainerInterventionDeps {
   readonly ctx: RequestContext;
-  readonly router: RuntimeRouter;
+  readonly router?: RuntimeRouter;
   readonly ledgerId: () => Promise<string>;
 }
 
@@ -92,35 +91,6 @@ export class ContainerIntervention {
         interventions: exec?.interventions ?? [],
         ...(runtime ? { runtime } : {}),
       });
-    });
-  }
-
-  /** Dry-run / inspect which runtime backend and isolation level would serve an environment revision. */
-  async selectRuntime(input: { environmentId: string; revisionSeq: number; policy?: RuntimePolicy }) {
-    if (!isId(input.environmentId) || !Number.isSafeInteger(input.revisionSeq) || input.revisionSeq < 1) {
-      return fail("invalid", "provide a valid environmentId and positive revision sequence");
-    }
-    const loaded = await this.deps.ctx.units.run("read", async r => {
-      const rev = await r.definitions.getRevisionBySeq(input.environmentId, input.revisionSeq);
-      if (!rev || rev.kind !== "environment") return fail("not-found", "environment revision does not exist");
-      return succeed(rev);
-    });
-    if (!loaded.ok) return loaded;
-    const parsed = parseEnvironmentContent(loaded.value.content);
-    if (!parsed.ok) return fromRejection(parsed.error);
-    const selected = await this.deps.router.select({
-      policy: input.policy ?? "auto",
-      environment: parsed.value,
-    });
-    if (!selected.ok) return selected;
-    return succeed({
-      environmentId: input.environmentId,
-      revisionId: loaded.value.id,
-      seq: loaded.value.seq,
-      format: parsed.value.format,
-      backend: selected.value.backend,
-      isolation: selected.value.isolation,
-      ...(selected.value.fallbackFrom ? { fallbackFrom: selected.value.fallbackFrom } : {}),
     });
   }
 
@@ -247,8 +217,11 @@ export class ContainerIntervention {
 
   /**
    * Level 1 escape hatch: open an interactive container shell on a dev run.
-   * Records `container-shell` intervention BEFORE touching the container (rejecting
-   * experiment/evaluator runs up front) and automatically closes the audit record on `detach()`.
+   * Validates eligibility (rejecting experiment/evaluator runs BEFORE touching the
+   * container runtime) and verifies the container is running before recording the
+   * audited `container-shell` intervention, so missing/failed shells never pollute
+   * `autonomy` or leave orphan open interventions. Automatically closes the audit
+   * record on `detach()`.
    */
   async openShell(input: {
     requestId: string;
@@ -259,6 +232,47 @@ export class ContainerIntervention {
     cwd?: string;
     argv?: readonly string[];
   }): Promise<Outcome<OpenedShell>> {
+    if (!isId(input.requestId) || !isId(input.runId) || !isText(input.actor, 128)) {
+      return fail("invalid", "provide valid requestId, runId and actor");
+    }
+
+    // 1. Pre-flight check inside a read transaction: reject experiment/evaluator/missing-container
+    //    runs BEFORE touching the container runtime or mutating autonomy.
+    const preflight = await this.deps.ctx.units.run("read", async r => {
+      const run = await r.taskRuns.get(input.runId);
+      if (!run) return fail("not-found", "task run does not exist");
+      const inExperiment = (await r.intents.listForSubject("start-experiment-member", "task_run", input.runId)).length > 0;
+      if (inExperiment) return fail("forbidden", "evaluation batches forbid human intervention");
+      const exec = await this.latestWorkerExecution(r, input.runId);
+      if (!exec) return fail("conflict", "task run has no managed agent execution to intervene on");
+      if (exec.role !== "worker") return fail("forbidden", "evaluator executions forbid human intervention");
+      const sandbox = run.sandboxId ? await r.sandboxes.get(run.sandboxId) : undefined;
+      if (!sandbox?.runtime) return fail("conflict", "task run has no active container runtime");
+      return succeed({ sandboxId: sandbox.id, instanceId: sandbox.runtime.instanceId });
+    });
+    if (!preflight.ok) return preflight;
+
+    // 2. Verify live container state and open the shell BEFORE recording the intervention
+    //    so runtime errors or stopped containers never flip autonomy to human-assisted.
+    const owner: RuntimeOwner = { ledgerId: await this.deps.ledgerId(), sandboxId: preflight.value.sandboxId };
+    let rawSession: TerminalSession;
+    try {
+      const observed = await input.runtime.observe(owner);
+      if (!observed || observed.instanceId !== preflight.value.instanceId) {
+        return fail("conflict", "recorded container instance is not present on this runtime");
+      }
+      if (observed.state !== "running") {
+        return fail("conflict", `container ${preflight.value.instanceId} is ${observed.state}, not running`);
+      }
+      rawSession = await input.runtime.openInteractiveShell(owner, preflight.value.instanceId, {
+        ...(input.cwd ? { cwd: input.cwd } : {}),
+        ...(input.argv ? { argv: input.argv } : {}),
+      });
+    } catch (err) {
+      return fail("unavailable", `failed to open interactive container shell: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    // 3. Record audited intervention; detach shell cleanly if the write transaction rejects.
     const started = await this.begin({
       requestId: input.requestId,
       runId: input.runId,
@@ -266,21 +280,10 @@ export class ContainerIntervention {
       actor: input.actor,
       ...(input.reason !== undefined ? { reason: input.reason } : {}),
     });
-    if (!started.ok) return started;
-
-    const target = await this.deps.ctx.units.run("read", async r => {
-      const run = await r.taskRuns.get(input.runId);
-      const sandbox = run?.sandboxId ? await r.sandboxes.get(run.sandboxId) : undefined;
-      if (!sandbox?.runtime) return fail("conflict", "task run has no active container runtime");
-      return succeed({ sandboxId: sandbox.id, instanceId: sandbox.runtime.instanceId });
-    });
-    if (!target.ok) return target;
-
-    const owner: RuntimeOwner = { ledgerId: await this.deps.ledgerId(), sandboxId: target.value.sandboxId };
-    const rawSession = await input.runtime.openInteractiveShell(owner, target.value.instanceId, {
-      ...(input.cwd ? { cwd: input.cwd } : {}),
-      ...(input.argv ? { argv: input.argv } : {}),
-    });
+    if (!started.ok) {
+      await rawSession.detach().catch(() => {});
+      return started;
+    }
 
     const wrappedSession: TerminalSession = {
       ...rawSession,

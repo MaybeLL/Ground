@@ -1,8 +1,9 @@
 import type {BuildSource,EnvironmentBuilder} from "../ports/environment-build.js";
-import { createDefinition, isDigest, isId, isText, parseHostEnvironmentContent, parseOciEnvironmentContent, publishRevision, refOf, resolveEnvironment, parseTaskContent, type DevcontainerEnvironmentContent, type HostEnvironmentContent, type NetworkPolicySpec, type OciEnvironmentContent, type Revision, type ResolvedEnvironment, type SecretSlotSpec } from "../domain/index.js";
+import { createDefinition, isDigest, isId, isText, parseEnvironmentContent, parseHostEnvironmentContent, parseOciEnvironmentContent, publishRevision, refOf, resolveEnvironment, parseTaskContent, type DevcontainerEnvironmentContent, type HostEnvironmentContent, type NetworkPolicySpec, type OciEnvironmentContent, type Revision, type ResolvedEnvironment, type RuntimePolicy, type SecretSlotSpec } from "../domain/index.js";
 import type { WorkRepositories } from "../ports/index.js";
 import { fail, fromRejection, succeed, type Outcome } from "./outcome.js";
 import { once, type RequestContext } from "./requests.js";
+import type { RuntimeRouter } from "./runtime-router.js";
 
 /** Preserved alias for existing devcontainer provisioning callers until M1-c migrates them. */
 export type EnvironmentContent = DevcontainerEnvironmentContent;
@@ -35,7 +36,12 @@ type Published = {environmentId:string;revisionId:string;seq:number;digest:strin
 /** Preserve the exact devcontainer source (including JSONC comments) and the
  * lockfile alongside the immutable identity of the image chosen for this environment. */
 export class EnvironmentDefinitions {
-  constructor(private readonly ctx: RequestContext, private readonly validate: (config: string, digest: string) => unknown, private readonly builder?:EnvironmentBuilder) {}
+  constructor(
+    private readonly ctx: RequestContext,
+    private readonly validate: (config: string, digest: string) => unknown,
+    private readonly builder?: EnvironmentBuilder,
+    private readonly router?: RuntimeRouter,
+  ) {}
 
   publish(input:Publication) {
     return this.publishRevision(input);
@@ -184,6 +190,36 @@ export class EnvironmentDefinitions {
       const revision = await r.definitions.getRevisionBySeq(id, seq);
       if (!revision || revision.kind !== "environment") return fail("not-found", "environment revision does not exist");
       return succeed({ revision: refOf(revision), content: revision.content });
+    });
+  }
+
+  /** Dry-run / inspect which runtime backend and isolation level would serve an environment revision. */
+  async selectRuntime(input: { environmentId: string; revisionSeq: number; policy?: RuntimePolicy }) {
+    if (!this.router) return fail("unavailable", "runtime router is unavailable");
+    if (!isId(input.environmentId) || !Number.isSafeInteger(input.revisionSeq) || input.revisionSeq < 1) {
+      return fail("invalid", "provide a valid environmentId and positive revision sequence");
+    }
+    const loaded = await this.ctx.units.run("read", async r => {
+      const rev = await r.definitions.getRevisionBySeq(input.environmentId, input.revisionSeq);
+      if (!rev || rev.kind !== "environment") return fail("not-found", "environment revision does not exist");
+      return succeed(rev);
+    });
+    if (!loaded.ok) return loaded;
+    const parsed = parseEnvironmentContent(loaded.value.content);
+    if (!parsed.ok) return fromRejection(parsed.error);
+    const selected = await this.router.select({
+      policy: input.policy ?? "auto",
+      environment: parsed.value,
+    });
+    if (!selected.ok) return selected;
+    return succeed({
+      environmentId: input.environmentId,
+      revisionId: loaded.value.id,
+      seq: loaded.value.seq,
+      format: parsed.value.format,
+      backend: selected.value.backend,
+      isolation: selected.value.isolation,
+      ...(selected.value.fallbackFrom ? { fallbackFrom: selected.value.fallbackFrom } : {}),
     });
   }
 }

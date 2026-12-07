@@ -50,44 +50,60 @@ export class RuntimeRouter {
     }
   }
 
+  /**
+   * Look up a registered `SandboxRuntimeV2` backend directly (e.g. for sandbox lifecycle
+   * pause/release on an already-provisioned sandbox) without fabricating a dummy environment.
+   */
+  async getRuntime(backend: RuntimeBackend): Promise<Outcome<SandboxRuntimeV2>> {
+    const candidate = this.byBackend[backend];
+    if (!candidate) return fail("unavailable", `${backend} runtime driver is not configured`);
+    const probe = await candidate.probe();
+    if (!probe.available) return fail("unavailable", probe.reason ?? `${backend} runtime is unavailable`);
+    return succeed(candidate.runtime);
+  }
+
   async select(request: RouteRequest): Promise<Outcome<RuntimeSelection>> {
     const { policy, environment } = request;
     const needsSecretProxy =
       Boolean(request.requiresSecretProxy) ||
       (environment.format === "grounds.oci/v1" && (environment.secretSlots?.length ?? 0) > 0);
     const needsAllowlist = environment.format === "grounds.oci/v1" && environment.network.mode === "allowlist";
+    const needsDisabledNetwork = environment.format === "grounds.oci/v1" && environment.network.mode === "disabled";
 
     // 1. Host environments (`grounds.host/v1`) route exclusively to the explicit host backend.
     if (environment.format === "grounds.host/v1") {
       if (policy === "microsandbox" || policy === "docker") {
         return fail("unsupported", `${policy} does not support grounds.host/v1; select host or auto`);
       }
-      return this.selectSingle("host", { needsSecretProxy: false, needsAllowlist: false });
+      return this.selectSingle("host", { needsSecretProxy: false, needsAllowlist: false, needsDevcontainer: false });
     }
 
-    // 2. devcontainer.json environments require Docker.
+    // 2. devcontainer.json environments require Docker (with devcontainer capability).
     if (environment.format === "grounds.devcontainer/v1") {
       if (policy === "microsandbox" || policy === "host") {
         return fail("unsupported", `${policy} does not support grounds.devcontainer/v1; select docker or auto`);
       }
-      return this.selectSingle("docker", { needsSecretProxy, needsAllowlist });
+      return this.selectSingle("docker", { needsSecretProxy, needsAllowlist, needsDevcontainer: true });
     }
 
     // 3. Explicit backend pins never silently fall back.
     if (policy === "microsandbox") {
-      return this.selectSingle("microsandbox", { needsSecretProxy, needsAllowlist });
+      return this.selectSingle("microsandbox", { needsSecretProxy, needsAllowlist, needsDevcontainer: false });
     }
     if (policy === "docker") {
-      return this.selectSingle("docker", { needsSecretProxy, needsAllowlist });
+      return this.selectSingle("docker", { needsSecretProxy, needsAllowlist, needsDevcontainer: false });
     }
     if (policy === "host") {
-      if (needsSecretProxy || needsAllowlist) {
-        return fail("unsupported", "host runtime cannot enforce OCI secret proxy or network allowlist; use microsandbox or docker");
+      if (needsSecretProxy || needsAllowlist || needsDisabledNetwork) {
+        return fail(
+          "unsupported",
+          "host runtime cannot enforce OCI secret proxy, network allowlist, or disabled network isolation; use microsandbox or docker",
+        );
       }
-      return this.selectSingle("host", { needsSecretProxy: false, needsAllowlist: false });
+      return this.selectSingle("host", { needsSecretProxy: false, needsAllowlist: false, needsDevcontainer: false });
     }
 
-    // 3. `auto` for `grounds.oci/v1`: prefer Microsandbox, allow honest fallback to Docker.
+    // 4. `auto` for `grounds.oci/v1`: prefer Microsandbox, allow honest fallback to Docker.
     const msbCandidate = this.byBackend.microsandbox;
     let msbReason = "microsandbox driver is not registered";
     if (msbCandidate) {
@@ -137,7 +153,7 @@ export class RuntimeRouter {
 
   private async selectSingle(
     backend: RuntimeBackend,
-    reqs: { needsSecretProxy: boolean; needsAllowlist: boolean },
+    reqs: { needsSecretProxy: boolean; needsAllowlist: boolean; needsDevcontainer: boolean },
   ): Promise<Outcome<RuntimeSelection>> {
     const candidate = this.byBackend[backend];
     if (!candidate) {
@@ -148,6 +164,12 @@ export class RuntimeRouter {
       return fail("unavailable", probe.reason ?? `${backend} runtime is unavailable`);
     }
     const desc = await candidate.runtime.describe();
+    if (reqs.needsDevcontainer && !desc.capabilities.supportsDevcontainer) {
+      return fail(
+        "unsupported",
+        `${backend} SandboxRuntimeV2 adapter does not execute grounds.devcontainer/v1; devcontainer environments run via legacy DevcontainerRuntime`,
+      );
+    }
     if (reqs.needsSecretProxy && !desc.capabilities.supportsSecretProxy) {
       return fail("unsupported", `${backend} runtime cannot protect secrets via a host TLS proxy`);
     }

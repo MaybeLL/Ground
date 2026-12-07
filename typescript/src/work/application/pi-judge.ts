@@ -39,8 +39,8 @@ import {
   type Scale,
   type TaskKind,
 } from "../domain/index.js";
-import type { BlobSource, PiJudgeExecutionResult, PiJudgeFileEntry, PiJudgePort } from "../ports/index.js";
-import { verifiedArtifact } from "./artifacts.js";
+import type { BlobSource, PiJudgeCandidateDelivery, PiJudgeExecutionResult, PiJudgeFileEntry, PiJudgePort } from "../ports/index.js";
+import { readBlobBytes, verifiedArtifact } from "./artifacts.js";
 import { casesOf, type Material } from "./evaluation-suites.js";
 import { gateEvidence } from "./grading.js";
 import { fail, fromRejection, succeed, type Outcome } from "./outcome.js";
@@ -294,8 +294,9 @@ export class PiJudgeService {
       const parsedTask = parseTaskContent(taskRev?.content);
       if (!taskRev || !parsedTask.ok) return fail("conflict", "frozen task revision is unavailable");
 
-      // Load delivery files from SavedArtifact (working tasks)
+      // Load delivery files from SavedArtifact (working tasks) or frozen candidate descriptor (coding tasks)
       const deliveryFiles: PiJudgeFileEntry[] = [];
+      let deliveryCandidate: PiJudgeCandidateDelivery | undefined;
       let answerText: string | undefined;
       const run = await r.taskRuns.get(plan.runId);
       const targetItem = run?.manifest?.items.find(item => item.id === plan.deliveryId);
@@ -305,61 +306,56 @@ export class PiJudgeService {
         const saved = await verifiedArtifact(r, run.id, targetItem.id, targetItem.receipt, this.deps.ctx.hash);
         if (!saved) return fail("unavailable", "frozen delivery artifact cannot be verified");
         for (const f of saved.files) {
-          const chunks: Uint8Array[] = [];
-          for (let i = 0; i < f.content.chunkCount; i++) {
-            const chunk = await r.blobs.chunk(f.content.digest, i);
-            if (!chunk) return fail("unavailable", `artifact chunk missing for ${f.path}`);
-            chunks.push(chunk);
-          }
-          const total = chunks.reduce((n, c) => n + c.byteLength, 0);
-          const merged = new Uint8Array(total);
-          let offset = 0;
-          for (const c of chunks) { merged.set(c, offset); offset += c.byteLength; }
+          const merged = await readBlobBytes(r.blobs, f.content);
+          if (!merged) return fail("unavailable", `artifact chunk missing for ${f.path}`);
           deliveryFiles.push({ path: f.path, bytes: merged });
           if (f.path === "answer.md" || saved.files.length === 1) {
             answerText = decoder.decode(merged);
           }
         }
+      } else if (targetItem.type === "candidate") {
+        if (!plan.commit || !plan.repository) {
+          return fail("conflict", "frozen coding candidate delivery is missing commit or repository path");
+        }
+        deliveryCandidate = {
+          repositoryPath: plan.repository,
+          commit: plan.commit,
+          receipt: plan.receipt,
+        };
       }
 
-      // Resolve OCI environment if configured on grader
+      // Resolve OCI environment if configured on grader (never silently fall back on missing/non-OCI env)
       let ociEnv: OciEnvironmentContent = DEFAULT_JUDGE_OCI;
-      if (grader.environment && grader.environmentRevisionId) {
-        const envRev = await r.definitions.getRevision(grader.environment.definitionId, grader.environmentRevisionId);
-        if (envRev) {
-          const parsedOci = parseOciEnvironmentContent(envRev.content);
-          if (parsedOci.ok) ociEnv = parsedOci.value;
+      if (grader.environment || grader.environmentRevisionId) {
+        if (!grader.environment || !grader.environmentRevisionId) {
+          return fail("conflict", "pi judge grader environment reference is incomplete");
         }
+        const envRev = await r.definitions.getRevision(grader.environment.definitionId, grader.environmentRevisionId);
+        if (!envRev) {
+          return fail("conflict", `configured pi judge environment revision ${grader.environmentRevisionId} does not exist`);
+        }
+        const parsedOci = parseOciEnvironmentContent(envRev.content);
+        if (!parsedOci.ok) {
+          return fail("unsupported", `configured pi judge environment must be grounds.oci/v1: ${parsedOci.error.message}`);
+        }
+        ociEnv = parsedOci.value;
       }
 
       const taskContext = typeof (taskRev.content as { context?: unknown }).context === "string"
         ? (taskRev.content as { context: string }).context
         : undefined;
 
-      // Optionally load worker trace blobs when grader explicitly opts into includeTrace ("events" | "raw")
-      const includeTrace = grader.includeTrace ?? "none";
+      // Optionally load worker trace blobs when binding or grader opts into includeTrace ("events" | "raw")
+      const includeTrace = binding.includeTrace ?? grader.includeTrace ?? "none";
       let workerTraceEvents: Uint8Array | undefined;
       let workerTraceRaw: Uint8Array | undefined;
       if (includeTrace === "events" || includeTrace === "raw") {
-        const readBlob = async (ref: { digest: string; chunkCount: number }): Promise<Uint8Array | undefined> => {
-          const chunks: Uint8Array[] = [];
-          for (let i = 0; i < ref.chunkCount; i++) {
-            const c = await r.blobs.chunk(ref.digest, i);
-            if (!c) return undefined;
-            chunks.push(c);
-          }
-          const total = chunks.reduce((n, c) => n + c.byteLength, 0);
-          const merged = new Uint8Array(total);
-          let off = 0;
-          for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
-          return merged;
-        };
         const archived = await gateEvidence(r, run);
         for (const [key, ref] of archived) {
           if (key.startsWith("events:") && !workerTraceEvents) {
-            workerTraceEvents = await readBlob(ref);
+            workerTraceEvents = await readBlobBytes(r.blobs, ref);
           } else if (includeTrace === "raw" && key.startsWith("transcript:") && !workerTraceRaw) {
-            workerTraceRaw = await readBlob(ref);
+            workerTraceRaw = await readBlobBytes(r.blobs, ref);
           }
         }
       }
@@ -371,6 +367,7 @@ export class PiJudgeService {
         task: parsedTask.value,
         taskContext,
         deliveryFiles,
+        ...(deliveryCandidate ? { deliveryCandidate } : {}),
         answerText,
         materials: binding.materials,
         ociEnv,
@@ -381,7 +378,7 @@ export class PiJudgeService {
     });
 
     if (!loaded.ok) return loaded;
-    const { grader, task, taskContext, deliveryFiles, answerText, materials, ociEnv, includeTrace, workerTraceEvents, workerTraceRaw } = loaded.value;
+    const { grader, task, taskContext, deliveryFiles, deliveryCandidate, answerText, materials, ociEnv, includeTrace, workerTraceEvents, workerTraceRaw } = loaded.value;
     const capture = task.outputs?.length === 1 ? task.outputs[0]!.capture : undefined;
     const hasNonTextMaterials = materials.some((m: Material) => m.role === "hidden-test" || m.executable === true);
     const isolation = resolveJudgeIsolation({
@@ -490,6 +487,7 @@ export class PiJudgeService {
           environment: ociEnv,
           ...(input.runtimePolicy ? { runtimePolicy: input.runtimePolicy } : {}),
           deliveryFiles,
+          ...(deliveryCandidate ? { deliveryCandidate } : {}),
           graderMaterials: graderMaterialFiles,
           ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
         });
@@ -569,6 +567,7 @@ export class PiJudgeService {
         ...(execResult?.containerIsolation ? { containerIsolation: execResult.containerIsolation } : {}),
         ...(execResult?.runtimeBackend ? { runtimeBackend: execResult.runtimeBackend } : {}),
         ...(execResult?.resolvedPiSource ? { piSource: execResult.resolvedPiSource } : {}),
+        ...(execResult?.piVersion ? { piVersion: execResult.piVersion } : {}),
         traceIncluded: includeTrace,
         ...(parsedVerdict?.ok && parsedVerdict.value.rationale ? { rationale: parsedVerdict.value.rationale } : {}),
         ...(parsedVerdict?.ok && parsedVerdict.value.evidence ? { evidence: parsedVerdict.value.evidence } : {}),

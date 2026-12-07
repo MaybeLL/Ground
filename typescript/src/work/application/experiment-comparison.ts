@@ -16,6 +16,7 @@ import {
 import { selectCaseTarget } from "./artifacts.js";
 import { readExperiment } from "./experiment-plans.js";
 import { ExperimentResults } from "./experiment-results.js";
+import { workerTraceMaterials } from "./grading.js";
 import { fail, succeed, type Outcome } from "./outcome.js";
 import type { RequestContext } from "./requests.js";
 
@@ -80,6 +81,7 @@ export interface ComparedBatchSummary {
   readonly agent: RevisionRef;
   readonly repeatCount: number;
   readonly isolationTags: readonly string[];
+  readonly workerIsolationTags: readonly string[];
   readonly counts: {
     readonly planned: number;
     readonly pending: number;
@@ -303,6 +305,7 @@ export class ExperimentComparison {
         const judgeDurations: (number | null)[] = [];
         const judgeTokenSamples: TokenSample[] = [];
         const isolationSet = new Set<string>();
+        const workerIsolationSet = new Set<string>();
         const graderSigSet = new Set<string>();
 
         for (const c of plan.cases) {
@@ -319,6 +322,18 @@ export class ExperimentComparison {
           if (!planCase) return fail("conflict", `case ${member.caseKey} missing from plan`);
           const runId = progress.get(member.key)?.runId ?? null;
           const run = runId ? await r.taskRuns.get(runId) : undefined;
+          const sandbox = run?.sandboxId ? await r.sandboxes.get(run.sandboxId) : undefined;
+          if (sandbox?.runtime) {
+            const workerIso =
+              sandbox.runtime.isolation ??
+              (sandbox.runtime.backend === "microsandbox"
+                ? "microvm"
+                : sandbox.runtime.backend === "host"
+                  ? "host"
+                  : "shared-kernel");
+            workerIsolationSet.add(workerIso);
+            isolationSet.add(`worker:${workerIso}`);
+          }
           const execs = run ? await r.executions.listByOwner({ type: "task_run", id: run.id }) : [];
           const latestExec = execs[execs.length - 1];
 
@@ -345,7 +360,11 @@ export class ExperimentComparison {
           const targets = target && identity?.ok ? [`${target.type}:${target.id}:${identity.value}`] : [];
 
           for (const required of planCase.requirements) {
-            const matDigest = digestOf(required.materials, this.ctx.hash);
+            const traceMats = required.includeTrace && required.includeTrace !== "none" && run
+              ? await workerTraceMaterials(r, run, required.includeTrace)
+              : [];
+            const effectiveMaterials = traceMats.length ? [...required.materials, ...traceMats] : required.materials;
+            const matDigest = digestOf(effectiveMaterials, this.ctx.hash);
             if (!matDigest.ok) return fail("conflict", "invalid frozen materials");
             const slot = {
               experimentRunId: batch.id,
@@ -356,7 +375,7 @@ export class ExperimentComparison {
               targets,
               materialsDigest: matDigest.value,
             };
-            const adoption = adoptGrading(history, slot, materialsFingerprint(required.materials));
+            const adoption = adoptGrading(history, slot, materialsFingerprint(effectiveMaterials));
             const adopted: GradingRecord | undefined = history.find(g => g.id === adoption.adopted);
             const latestFaultRecord: GradingRecord | undefined = history.find(g => g.id === adoption.latestFault?.id);
             const chosen = adopted ?? latestFaultRecord;
@@ -421,6 +440,7 @@ export class ExperimentComparison {
             agent: plan.agent,
             repeatCount: batch.repeatCount,
             isolationTags: [...isolationSet].sort(),
+            workerIsolationTags: [...workerIsolationSet].sort(),
             counts: view.counts,
             dimensions,
             durationMs: summarizeDurations(workerDurations, batch.members.length),

@@ -38,6 +38,32 @@ export async function gateEvidence(r:WorkRepositories,run:TaskRun) {
   return evidence;
 }
 
+/**
+ * Resolve worker trace material references (`worker-trace-events` / `worker-trace-raw`)
+ * for gradings whose suite binding or Pi Judge opts into `includeTrace` ("events" | "raw").
+ */
+export async function workerTraceMaterials(
+  r: WorkRepositories,
+  run: TaskRun,
+  includeTrace: "none" | "events" | "raw",
+): Promise<{ id: string; digest: Digest }[]> {
+  if (includeTrace === "none") return [];
+  const archived = await gateEvidence(r, run);
+  const materials: { id: string; digest: Digest }[] = [];
+  let hasEvents = false;
+  let hasRaw = false;
+  for (const [key, ref] of archived) {
+    if (key.startsWith("events:") && !hasEvents) {
+      materials.push({ id: "worker-trace-events", digest: ref.digest });
+      hasEvents = true;
+    } else if (includeTrace === "raw" && key.startsWith("transcript:") && !hasRaw) {
+      materials.push({ id: "worker-trace-raw", digest: ref.digest });
+      hasRaw = true;
+    }
+  }
+  return materials;
+}
+
 function evidenceFingerprint(evidence:Map<string,TraceBlob>,hash:Hasher) {
   return digestOf([...evidence].sort(([a],[b])=>a.localeCompare(b)).map(([id,ref])=>({id,...ref})),hash);
 }

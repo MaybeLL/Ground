@@ -15,6 +15,8 @@ export type ProviderEvent =
 export interface AgentProvider {
   readonly name: ProviderName;
   readonly capabilities: Capabilities;
+  /** How the worker prompt is delivered to the CLI: `"stdin"` (closed after write) or `"arg"` (final positional argument). */
+  readonly promptInput?: "stdin" | "arg";
   command(model?: string, role?:"evaluator"): readonly string[];
   events(record: JsonValue): ProviderEvent[];
   /** Physical positions in the input record. Multiple normalized events can

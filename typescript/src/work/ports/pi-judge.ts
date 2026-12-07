@@ -24,6 +24,12 @@ export interface PiJudgeTextRequest {
   readonly timeoutMs?: number;
 }
 
+export interface PiJudgeCandidateDelivery {
+  readonly repositoryPath: string;
+  readonly commit: string;
+  readonly receipt: string;
+}
+
 export interface PiJudgeContainerRequest {
   readonly gradingId: string;
   readonly ledgerId: string;
@@ -34,6 +40,7 @@ export interface PiJudgeContainerRequest {
   readonly environment: OciEnvironmentContent;
   readonly runtimePolicy?: RuntimePolicy;
   readonly deliveryFiles: readonly PiJudgeFileEntry[];
+  readonly deliveryCandidate?: PiJudgeCandidateDelivery;
   readonly graderMaterials: readonly PiJudgeFileEntry[];
   readonly timeoutMs?: number;
 }
@@ -43,6 +50,7 @@ export interface PiJudgeExecutionResult {
   readonly containerIsolation?: IsolationLevel;
   readonly runtimeBackend?: RuntimeBackend;
   readonly resolvedPiSource?: "bundled" | "image" | "override";
+  readonly piVersion?: string;
   readonly exitCode: number;
   readonly providerFailed: boolean;
   readonly finalMessage: string;

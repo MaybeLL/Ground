@@ -1,6 +1,6 @@
 # 0006 模块设计：通用评测与内置 Pi Agent Judge 闭环
 
-- 状态：已接受并落地（`M2-a`–`M2-d` 全部已实现并通过回归及 Apple Silicon Microsandbox 实测验证）
+- 状态：已接受并落地（`M2-a`–`M2-d` 评测主链路已实现并通过回归及 Apple Silicon Microsandbox 实测验证；日常开发验收门禁 `purpose: "gate"` 接入内置 Pi Judge 留待后续扩展，当前 `PiJudgeService` 专注 `purpose: "measure"` 评测闭环）
 - 日期：2026-12-06
 - 范围：解决 [愿景第二版](../vision.md) 中“通用 Agent 评测与 Coding 开发并重、直接建集/导入、内置轻量 Pi Agent Judge、质量与耗时/Token 统一对照”的设计缺口，在复用 v0.3.0 既有评测与制品骨架的前提下补齐闭环。
 - 关联文档：[项目愿景第二版](../vision.md)、[软件设计原则](../software-design.md)、[0003 重启校准](0003-vision-v2-restart.md)、[0005 SandboxRuntime v2 架构](0005-sandbox-runtime-v2-architecture.md)、[现有任务与标尺定义](../../typescript/src/work/domain/definitions.ts)、[现有评测集用例](../../typescript/src/work/application/evaluation-suites.ts)、[现有评分器定义](../../typescript/src/work/application/rule-definitions.ts)、[现有实验汇总](../../typescript/src/work/application/experiment-results.ts)、[现有 Provider 端口](../../typescript/src/work/ports/agent-provider.ts)。

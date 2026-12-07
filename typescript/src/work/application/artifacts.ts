@@ -2,9 +2,27 @@ import {portableArtifactPaths} from "../domain/managed-delivery.js";
 import {TestTargetFault} from "../ports/index.js";
 import {digestOf,isId,isTerminal,parseTaskContent,type DeliveryItem,type Hasher,type TaskRun} from "../domain/index.js";
 import {StorageFailure} from "../ports/index.js";
-import type {BlobRef,BlobSource,WorkRepositories} from "../ports/index.js";
+import type {BlobRef,BlobSource,BlobStore,WorkRepositories} from "../ports/index.js";
 import {fail,succeed} from "./outcome.js";
 import {once,type RequestContext} from "./requests.js";
+
+/** Read and concatenate all ordered chunks of a content-addressed blob. Returns undefined if any chunk is missing. */
+export async function readBlobBytes(blobs: BlobStore, ref: Pick<BlobRef, "digest" | "chunkCount">): Promise<Uint8Array | undefined> {
+  const chunks: Uint8Array[] = [];
+  for (let i = 0; i < ref.chunkCount; i++) {
+    const chunk = await blobs.chunk(ref.digest, i);
+    if (!chunk) return undefined;
+    chunks.push(chunk);
+  }
+  const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return merged;
+}
 
 export type SavedArtifact = {
   id:string; runId:string; slot:string; receipt:string; sessionId?:string; executionId?:string;

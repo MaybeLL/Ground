@@ -82,10 +82,16 @@ export interface JobLaunchSpec {
   readonly cwd?: string;
   readonly env?: Readonly<Record<string, string>>;
   /**
-   * "headless" runs non-interactively; Microsandbox adapters MUST bind stdin to
-   * null so non-interactive agents (e.g. `pi --print`) never hang waiting for EOF.
+   * "headless" runs non-interactively; when `stdinText` is omitted, adapters MUST bind
+   * stdin to null (`/dev/null` / `stdinNull()`) so non-interactive agents (e.g. `pi --print`)
+   * never hang waiting for EOF.
    */
   readonly mode: "headless" | "interactive";
+  /**
+   * Optional UTF-8 payload fed to stdin and immediately closed (EOF) in `headless` mode
+   * (used by providers such as `codex` and `claude-code` that read prompts from stdin).
+   */
+  readonly stdinText?: string;
   readonly timeoutMs?: number;
 }
 

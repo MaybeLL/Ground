@@ -4,29 +4,35 @@
 // 2. container-readonly: acquires a SandboxRuntimeV2 container (Microsandbox preferred / Docker fallback),
 //    mounts delivery and hidden grader materials with `readonly: true`, executes `pi --tools read,grep,find,ls`
 //    in headless mode (`.stdinNull()`), collects JSONL events + usage, and always removes the ephemeral container.
-import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, platform, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import {
-  aggregateUsageEvents,
-  type IsolationLevel,
-  type JsonValue,
-  type OciEnvironmentContent,
-  type RuntimeBackend,
-  type RuntimePolicy,
-  type UsageEventData,
-} from "../../domain/index.js";
+import { promisify } from "node:util";
 import type {
-  PiJudgeContainerRequest,
-  PiJudgeExecutionResult,
-  PiJudgeFileEntry,
-  PiJudgePort,
-  PiJudgeTextRequest,
-  SandboxRuntimeV2,
+  IsolationLevel,
+  OciEnvironmentContent,
+  RuntimeBackend,
+  RuntimePolicy,
+} from "../../domain/index.js";
+import {
+  collectJobOutput,
+  decodeProviderJsonl,
+  type CodeArchivePort,
+  type PiJudgeCandidateDelivery,
+  type PiJudgeContainerRequest,
+  type PiJudgeExecutionResult,
+  type PiJudgeFileEntry,
+  type PiJudgePort,
+  type PiJudgeTextRequest,
+  type ResolvedSecret,
+  type SandboxRuntimeV2,
 } from "../../ports/index.js";
 import { piProvider, piTextJudgeCommand } from "./pi.js";
+
+const execFileAsync = promisify(execFile);
+const DEFAULT_JUDGE_IMAGE = "node:22-alpine";
 
 export interface PiJudgeRuntimeSelection {
   readonly backend: RuntimeBackend;
@@ -47,32 +53,67 @@ export interface PiJudgeRunnerOptions {
   readonly env?: Record<string, string>;
   /** Optional explicit path to pure-JS Pi CLI bundle (overrides GROUNDS_PI_CLI / bundled lookup). */
   readonly bundledPiCliPath?: string;
+  /** Optional Git archive port used to fetch frozen coding candidate commits before read-only checkout. */
+  readonly archive?: CodeArchivePort;
+  /** Optional secret resolver for OCI `secretSlots` (defaults to reading `process.env[envVar]` in memory only). */
+  readonly resolveSecret?: (envVar: string) => string | undefined;
+}
+
+/** Read package version walking up from a resolved Pi CLI bundle directory. */
+function readBundlePiVersion(bundleDir: string): string | undefined {
+  let cur = bundleDir;
+  for (let i = 0; i < 4; i++) {
+    const pkgPath = join(cur, "package.json");
+    if (existsSync(pkgPath)) {
+      try {
+        const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: unknown };
+        if (typeof pkg.version === "string" && pkg.version.trim().length > 0) {
+          return pkg.version.trim();
+        }
+      } catch { /* ignore malformed package.json */ }
+    }
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return undefined;
 }
 
 /**
  * Three-tier Pi CLI bundle resolution for `container-readonly` (ADR 0007 §1.4):
  * 1. Explicit override (`GROUNDS_PI_CLI` or `bundledPiCliPath`) -> "override"
- * 2. Local installed pure-JS `@earendil-works/pi-coding-agent` bundle -> "bundled"
- * 3. Otherwise rely on `pi` installed in the custom OCI image -> "image"
+ * 2. Under `"auto"`, custom non-default OCI images use the image's pre-installed `pi` -> "image"
+ * 3. Default image (`node:22-alpine`) or explicit `"bundled"` mounts local pure-JS Pi CLI -> "bundled"
+ * 4. Otherwise rely on `pi` installed in the OCI image -> "image"
  */
 export function resolveHostPiBundle(opts: {
   policy?: "auto" | "bundled" | "image" | "override";
   overridePath?: string;
-} = {}): { source: "bundled" | "override"; bundleDir: string; entryFile: string } | undefined {
+  image?: string;
+} = {}): { source: "bundled" | "override"; bundleDir: string; entryFile: string; version?: string } | undefined {
   if (opts.policy === "image") return undefined;
   const envOverride = opts.overridePath ?? process.env.GROUNDS_PI_CLI;
   if (envOverride && existsSync(envOverride)) {
     const resolved = realpathSync(envOverride);
-    return { source: "override", bundleDir: dirname(resolved), entryFile: basename(resolved) };
+    const bundleDir = dirname(resolved);
+    const version = readBundlePiVersion(bundleDir);
+    return { source: "override", bundleDir, entryFile: basename(resolved), ...(version ? { version } : {}) };
   }
   if (opts.policy === "override") return undefined;
+
+  // Under auto policy, custom non-default OCI images auto-select "image" (ADR 0007 §1.4).
+  if ((opts.policy === undefined || opts.policy === "auto") && opts.image && opts.image !== DEFAULT_JUDGE_IMAGE) {
+    return undefined;
+  }
 
   // Try module resolution first (when bundled as a dependency)
   try {
     const req = createRequire(import.meta.url);
     const resolved = realpathSync(req.resolve("@earendil-works/pi-coding-agent/dist/bundle/cli.js"));
     if (existsSync(resolved)) {
-      return { source: "bundled", bundleDir: dirname(resolved), entryFile: basename(resolved) };
+      const bundleDir = dirname(resolved);
+      const version = readBundlePiVersion(bundleDir);
+      return { source: "bundled", bundleDir, entryFile: basename(resolved), ...(version ? { version } : {}) };
     }
   } catch { /* fall through to well-known global install locations */ }
 
@@ -83,10 +124,34 @@ export function resolveHostPiBundle(opts: {
   for (const candidate of candidates) {
     if (existsSync(candidate)) {
       const resolved = realpathSync(candidate);
-      return { source: "bundled", bundleDir: dirname(resolved), entryFile: basename(resolved) };
+      const bundleDir = dirname(resolved);
+      const version = readBundlePiVersion(bundleDir);
+      return { source: "bundled", bundleDir, entryFile: basename(resolved), ...(version ? { version } : {}) };
     }
   }
   return undefined;
+}
+
+async function checkoutFrozenCandidate(
+  candidate: PiJudgeCandidateDelivery,
+  destDir: string,
+  archive?: CodeArchivePort,
+): Promise<void> {
+  const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" };
+  let hasCommit = true;
+  try {
+    await execFileAsync("git", ["-C", candidate.repositoryPath, "cat-file", "-e", `${candidate.commit}^{commit}`], { env: gitEnv });
+  } catch {
+    hasCommit = false;
+  }
+  if (!hasCommit && archive) {
+    const fetched = await archive.fetch({ repositoryPath: candidate.repositoryPath, receipt: candidate.receipt });
+    if (fetched.status !== "fetched" || fetched.commit !== candidate.commit) {
+      throw new Error(`failed to fetch frozen candidate commit ${candidate.commit}: ${fetched.status === "fetched" ? "commit mismatch" : fetched.reason}`);
+    }
+  }
+  await execFileAsync("git", ["clone", "--no-hardlinks", "--quiet", candidate.repositoryPath, destDir], { env: gitEnv });
+  await execFileAsync("git", ["-C", destDir, "checkout", "--quiet", "--detach", candidate.commit], { env: gitEnv });
 }
 
 function decodePiJsonl(rawStdout: Buffer, wallDurationMs: number): {
@@ -97,50 +162,17 @@ function decodePiJsonl(rawStdout: Buffer, wallDurationMs: number): {
   observedModel?: string;
   observedToolCalls: number;
 } {
-  const lines = rawStdout.toString("utf8").split(/\r?\n/);
-  const normalizedLines: string[] = [];
-  const usageEvents: UsageEventData[] = [];
-  let finalMessage = "";
-  let providerFailed = false;
-  let observedModel: string | undefined;
-  let observedToolCalls = 0;
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    let parsed: JsonValue;
-    try {
-      parsed = JSON.parse(trimmed) as JsonValue;
-    } catch {
-      continue;
-    }
-    const decoded = piProvider.decode(parsed);
-    for (const { event } of decoded.events) {
-      normalizedLines.push(JSON.stringify(event));
-      if (event.kind === "message" && event.role === "assistant") {
-        finalMessage = event.text;
-      } else if (event.kind === "tool-call") {
-        observedToolCalls++;
-      } else if (event.kind === "error") {
-        providerFailed = true;
-      } else if (event.kind === "usage") {
-        usageEvents.push(event);
-        if (event.model) observedModel = event.model;
-      }
-    }
-  }
-
-  const usage = aggregateUsageEvents(usageEvents);
+  const decoded = decodeProviderJsonl(piProvider, rawStdout.toString("utf8"));
   return {
-    finalMessage,
-    providerFailed,
-    normalizedEventsJsonl: Buffer.from(normalizedLines.join("\n") + (normalizedLines.length ? "\n" : ""), "utf8"),
+    finalMessage: decoded.finalMessage,
+    providerFailed: decoded.providerFailed,
+    normalizedEventsJsonl: Buffer.from(decoded.normalizedLines.join("\n") + (decoded.normalizedLines.length ? "\n" : ""), "utf8"),
     metrics: {
       wallDurationMs,
-      ...usage,
+      ...decoded.usage,
     },
-    ...(observedModel ? { observedModel } : {}),
-    observedToolCalls,
+    ...(decoded.observedModel ? { observedModel: decoded.observedModel } : {}),
+    observedToolCalls: decoded.observedToolCalls,
   };
 }
 
@@ -208,8 +240,12 @@ export class PiJudgeRunner implements PiJudgePort {
 
     const wallDurationMs = Math.max(0, Date.now() - started);
     const decoded = decodePiJsonl(stdout, wallDurationMs);
+    const hostPiVersion = !this.options.piBinary
+      ? resolveHostPiBundle({ ...(this.options.bundledPiCliPath ? { overridePath: this.options.bundledPiCliPath } : {}) })?.version
+      : undefined;
     return {
       isolation: "text-no-tools",
+      ...(hostPiVersion ? { piVersion: hostPiVersion } : {}),
       exitCode,
       providerFailed: decoded.providerFailed,
       finalMessage: decoded.finalMessage,
@@ -235,7 +271,14 @@ export class PiJudgeRunner implements PiJudgePort {
 
     let instanceId: string | undefined;
     try {
-      materializeFiles(deliveryDir, request.deliveryFiles);
+      if (request.deliveryCandidate) {
+        await checkoutFrozenCandidate(request.deliveryCandidate, deliveryDir, this.options.archive);
+        if (request.deliveryFiles.length > 0) {
+          materializeFiles(deliveryDir, request.deliveryFiles);
+        }
+      } else {
+        materializeFiles(deliveryDir, request.deliveryFiles);
+      }
       materializeFiles(graderDir, request.graderMaterials);
 
       const bundle = this.options.containerPiCommand
@@ -243,8 +286,28 @@ export class PiJudgeRunner implements PiJudgePort {
         : resolveHostPiBundle({
             ...(request.piSource ? { policy: request.piSource } : {}),
             ...(this.options.bundledPiCliPath ? { overridePath: this.options.bundledPiCliPath } : {}),
+            image: request.environment.image,
           });
+      if (!this.options.containerPiCommand && request.piSource === "override" && !bundle) {
+        throw new Error("piSource is set to 'override' but GROUNDS_PI_CLI / bundledPiCliPath does not point to an existing file");
+      }
+      if (!this.options.containerPiCommand && request.piSource === "bundled" && !bundle) {
+        throw new Error("piSource is set to 'bundled' but no local pure-JS Pi CLI bundle was found");
+      }
       const resolvedPiSource: "bundled" | "image" | "override" = bundle ? bundle.source : "image";
+
+      // Resolve declared OCI secretSlots strictly in memory for Microsandbox TLS proxy.
+      const secrets: ResolvedSecret[] = [];
+      if (request.environment.secretSlots?.length) {
+        const resolver = this.options.resolveSecret ?? ((name: string) => process.env[name]);
+        for (const slot of request.environment.secretSlots) {
+          const value = resolver(slot.envVar);
+          if (!value) {
+            throw new Error(`required pi judge secret slot "${slot.name}" (env ${slot.envVar}) is not set on the host`);
+          }
+          secrets.push({ slot, value });
+        }
+      }
 
       const mounts: Array<{ hostPath: string; guestPath: string; mode: "ro" | "rw" }> = [
         { hostPath: deliveryDir, guestPath: "/grounds-delivery", mode: "ro" },
@@ -259,6 +322,7 @@ export class PiJudgeRunner implements PiJudgePort {
         mounts,
         detached: true,
         ...(this.options.env ? { env: this.options.env } : {}),
+        ...(secrets.length ? { secrets } : {}),
       });
       instanceId = instance.instanceId;
 
@@ -285,23 +349,10 @@ export class PiJudgeRunner implements PiJudgePort {
         ...(this.options.env ? { env: this.options.env } : {}),
       });
 
-      const stdoutChunks: Buffer[] = [];
-      const stderrChunks: Buffer[] = [];
-      for await (const chunk of selected.runtime.streamLogs(owner, instanceId, job.jobId, { follow: true })) {
-        const buf = Buffer.from(chunk.data);
-        if (chunk.source === "stderr") stderrChunks.push(buf);
-        else stdoutChunks.push(buf);
-      }
-
-      const deadline = Date.now() + (request.timeoutMs ?? 60_000);
-      let status = await selected.runtime.inspectJob(owner, instanceId, job.jobId);
-      while ((status.state === "starting" || status.state === "running") && Date.now() < deadline) {
-        await new Promise(r => setTimeout(r, 25));
-        status = await selected.runtime.inspectJob(owner, instanceId, job.jobId);
-      }
-
-      const stdout = Buffer.concat(stdoutChunks);
-      const stderr = Buffer.concat(stderrChunks);
+      const collected = await collectJobOutput(selected.runtime, owner, instanceId, job.jobId, request.timeoutMs ?? 60_000);
+      const status = collected.observation;
+      const stdout = Buffer.from(collected.stdout);
+      const stderr = Buffer.from(collected.stderr);
       const wallDurationMs = Math.max(0, Date.now() - started);
       const decoded = decodePiJsonl(stdout, wallDurationMs);
       return {
@@ -309,6 +360,7 @@ export class PiJudgeRunner implements PiJudgePort {
         containerIsolation: selected.isolation,
         runtimeBackend: selected.backend,
         resolvedPiSource,
+        ...(bundle?.version ? { piVersion: bundle.version } : {}),
         exitCode: status.exitCode ?? (status.state === "exited" ? 0 : 1),
         providerFailed: decoded.providerFailed || status.state === "failed" || status.state === "lost",
         finalMessage: decoded.finalMessage,

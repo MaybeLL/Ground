@@ -47,7 +47,7 @@ function parseClaudeUsage(row: ObjectValue): UsageEventData | undefined {
 }
 
 export const codexProvider: AgentProvider = {
-  name: "codex", capabilities,
+  name: "codex", capabilities, promptInput: "stdin",
   // The prompt is read from standard input. The container is the workspace
   // boundary; workspace-write applies the provider's own filesystem policy.
   command: model => ["codex","exec","--skip-git-repo-check","--json","--ephemeral","--sandbox","workspace-write",...(model ? ["--model",model] : []),"-"],
@@ -85,7 +85,7 @@ export const codexProvider: AgentProvider = {
 };
 
 export const claudeCodeProvider: AgentProvider = {
-  name: "claude-code", capabilities,
+  name: "claude-code", capabilities, promptInput: "stdin",
   command: (model,role) => ["claude","-p",...(role==="evaluator" ? ["--safe-mode","--strict-mcp-config"] : []),"--verbose","--output-format","stream-json","--no-session-persistence","--permission-mode","acceptEdits",...(model ? ["--model",model] : [])],
   decode(record) {
     const row = object(record), message = object(row?.message);

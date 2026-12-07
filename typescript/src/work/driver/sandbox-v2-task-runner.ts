@@ -9,7 +9,6 @@ import { homedir, platform, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
-  aggregateUsageEvents,
   attachSandbox,
   isTerminal,
   markReady,
@@ -17,26 +16,26 @@ import {
   requestSandbox,
   type AnyEnvironmentContent,
   type IsolationLevel,
-  type JsonValue,
   type RuntimeBackend,
   type RuntimePolicy,
-  type UsageEventData,
 } from "../domain/index.js";
 import { finalMessageSlot, parseManagedDeclaration } from "../domain/managed-delivery.js";
-import type {
-  AgentProvider,
-  BlobSource,
-  CapturedTrace,
-  CodeArchivePort,
-  MountSpec,
-  ProviderName,
-  ResolvedSecret,
-  WorkUnitOfWork,
+import {
+  blobChunkBytes,
+  collectJobOutput,
+  decodeProviderJsonl,
+  type AgentProvider,
+  type BlobSource,
+  type CapturedTrace,
+  type CodeArchivePort,
+  type MountSpec,
+  type ProviderName,
+  type ResolvedSecret,
+  type WorkUnitOfWork,
 } from "../ports/index.js";
 import type { ManagedContext, ManagedWorkers } from "../application/managed-workers.js";
 import { fail, fromRejection, succeed, type Outcome } from "../application/outcome.js";
 import type { RuntimeRouter } from "../application/runtime-router.js";
-import { blobChunkBytes } from "../ports/index.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -125,53 +124,10 @@ function decodeProviderOutput(provider: AgentProvider, rawStdout: Buffer): {
   providerFailed: boolean;
   trace: CapturedTrace;
 } {
-  const lines = rawStdout.toString("utf8").split(/\r?\n/);
-  const normalizedLines: string[] = [];
-  const usageEvents: UsageEventData[] = [];
-  let finalMessage = "";
-  let providerFailed = false;
-  let records = 0;
-  let convertedRecords = 0;
-  let eventCount = 0;
-  let invalidJson = 0;
-  let unknownRecords = 0;
-  let unknownParts = 0;
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    records++;
-    let parsed: JsonValue;
-    try {
-      parsed = JSON.parse(trimmed) as JsonValue;
-    } catch {
-      invalidJson++;
-      continue;
-    }
-    const decoded = provider.decode(parsed);
-    unknownParts += decoded.unknownParts;
-    if (!decoded.events.length) {
-      unknownRecords++;
-      continue;
-    }
-    convertedRecords++;
-    for (const { event } of decoded.events) {
-      eventCount++;
-      normalizedLines.push(JSON.stringify(event));
-      if (event.kind === "message" && event.role === "assistant") {
-        finalMessage = event.text;
-      } else if (event.kind === "error") {
-        providerFailed = true;
-      } else if (event.kind === "usage") {
-        usageEvents.push(event);
-      }
-    }
-  }
-
+  const decoded = decodeProviderJsonl(provider, rawStdout.toString("utf8"));
   const rawSource = bytesBlobSource(rawStdout);
-  const eventsBuf = Buffer.from(normalizedLines.join("\n") + (normalizedLines.length ? "\n" : ""), "utf8");
+  const eventsBuf = Buffer.from(decoded.normalizedLines.join("\n") + (decoded.normalizedLines.length ? "\n" : ""), "utf8");
   const eventsSource = bytesBlobSource(eventsBuf);
-  const usage = aggregateUsageEvents(usageEvents);
 
   const trace: CapturedTrace = {
     raw: rawSource,
@@ -181,16 +137,23 @@ function decodeProviderOutput(provider: AgentProvider, rawStdout: Buffer): {
       provider: provider.name,
       raw: { digest: rawSource.digest, byteLength: rawSource.byteLength, chunkCount: Math.ceil(rawSource.byteLength / blobChunkBytes) },
       events: { digest: eventsSource.digest, byteLength: eventsSource.byteLength, chunkCount: Math.ceil(eventsSource.byteLength / blobChunkBytes) },
-      records,
-      convertedRecords,
-      eventCount,
-      omissions: { invalidUtf8: 0, invalidJson, oversized: 0, unknownRecords, unknownParts, unserializableParts: 0 },
-      usage,
+      records: decoded.records,
+      convertedRecords: decoded.convertedRecords,
+      eventCount: decoded.eventCount,
+      omissions: {
+        invalidUtf8: 0,
+        invalidJson: decoded.invalidJson,
+        oversized: 0,
+        unknownRecords: decoded.unknownRecords,
+        unknownParts: decoded.unknownParts,
+        unserializableParts: 0,
+      },
+      usage: decoded.usage,
     },
     async dispose() {},
   };
 
-  return { finalMessage, providerFailed, trace };
+  return { finalMessage: decoded.finalMessage, providerFailed: decoded.providerFailed, trace };
 }
 
 function declaredCommitFromMessage(text: string): string | undefined {
@@ -383,7 +346,10 @@ export class SandboxV2TaskRunner {
       if (!reserved.ok) return reserved;
 
       const prompt = buildWorkerPrompt(ctx);
-      const defaultArgv = [...provider.command(ctx.agent.model), prompt];
+      const promptInput = provider.promptInput ?? (ctx.agent.provider === "pi" ? "arg" : "stdin");
+      const defaultArgv = promptInput === "arg"
+        ? [...provider.command(ctx.agent.model), prompt]
+        : [...provider.command(ctx.agent.model)];
       const argv = this.deps.commandOverride
         ? [...this.deps.commandOverride({
             provider: ctx.agent.provider,
@@ -402,6 +368,7 @@ export class SandboxV2TaskRunner {
         argv,
         cwd: workdir,
         mode: "headless",
+        ...(promptInput === "stdin" ? { stdinText: prompt } : {}),
         ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
         ...(input.extraEnv ? { env: input.extraEnv } : {}),
       });
@@ -410,23 +377,10 @@ export class SandboxV2TaskRunner {
       if (!begun.ok) return begun;
 
       // 3. Stream logs until job finishes
-      const stdoutChunks: Buffer[] = [];
-      const stderrChunks: Buffer[] = [];
-      for await (const chunk of selected.runtime.streamLogs(owner(), instanceId, job.jobId, { follow: true })) {
-        const buf = Buffer.from(chunk.data);
-        if (chunk.source === "stderr") stderrChunks.push(buf);
-        else stdoutChunks.push(buf);
-      }
-
-      const deadline = Date.now() + (input.timeoutMs ?? 60_000);
-      let obs = await selected.runtime.inspectJob(owner(), instanceId, job.jobId);
-      while ((obs.state === "starting" || obs.state === "running") && Date.now() < deadline) {
-        await new Promise(r => setTimeout(r, 25));
-        obs = await selected.runtime.inspectJob(owner(), instanceId, job.jobId);
-      }
-
-      const rawStdout = Buffer.concat(stdoutChunks);
-      const rawStderr = Buffer.concat(stderrChunks);
+      const collected = await collectJobOutput(selected.runtime, owner(), instanceId, job.jobId, input.timeoutMs ?? 60_000);
+      const obs = collected.observation;
+      const rawStdout = Buffer.from(collected.stdout);
+      const rawStderr = Buffer.from(collected.stderr);
       const decoded = decodeProviderOutput(provider, rawStdout);
       const exitCode = obs.exitCode ?? (obs.state === "exited" ? 0 : 1);
       const outcome: "succeeded" | "failed" = exitCode === 0 && !decoded.providerFailed && obs.state === "exited" ? "succeeded" : "failed";

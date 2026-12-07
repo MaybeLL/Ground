@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, resolve } from "node:path";
+import { KeyedMutex } from "../keyed-mutex.js";
 import {
   SandboxRuntimeError,
   type JobLaunchSpec,
@@ -47,7 +48,7 @@ export async function probeHostRuntime(): Promise<{ available: true }> {
 export class HostRuntimeAdapter implements SandboxRuntimeV2 {
   private readonly hostId = hostname();
   private readonly instances = new Map<string, HostInstance>();
-  private readonly locks = new Map<string, Promise<unknown>>();
+  private readonly mutex = new KeyedMutex();
 
   private keyOf(owner: RuntimeOwner): string {
     return `${owner.ledgerId}\0${owner.sandboxId}`;
@@ -68,23 +69,21 @@ export class HostRuntimeAdapter implements SandboxRuntimeV2 {
   }
 
   async exclusive<T>(owner: RuntimeOwner, fn: () => Promise<T>): Promise<T> {
-    const key = this.keyOf(owner);
-    const prev = this.locks.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    const next = new Promise<void>(r => { release = r; });
-    this.locks.set(key, prev.then(() => next));
-    await prev;
-    try {
-      return await fn();
-    } finally {
-      release();
-      if (this.locks.get(key) === next) this.locks.delete(key);
-    }
+    return this.mutex.run(this.keyOf(owner), fn);
   }
 
   async ensureUp(owner: RuntimeOwner, spec: SandboxLaunchSpec): Promise<RuntimeInstance> {
     if (spec.secrets?.length) {
       throw new SandboxRuntimeError("secret-proxy-unsupported", "host runtime does not support TLS secret proxy; use microsandbox");
+    }
+    if (spec.environment.format === "grounds.devcontainer/v1") {
+      throw new SandboxRuntimeError("unsupported-environment", "host runtime does not support grounds.devcontainer/v1");
+    }
+    if (spec.environment.format === "grounds.oci/v1" && spec.environment.network.mode !== "default") {
+      throw new SandboxRuntimeError(
+        "unsupported-environment",
+        `host runtime cannot enforce OCI network mode "${spec.environment.network.mode}"; use microsandbox or docker`,
+      );
     }
     const key = this.keyOf(owner);
     const existing = this.instances.get(key);
@@ -210,11 +209,15 @@ export class HostRuntimeAdapter implements SandboxRuntimeV2 {
       ? (isAbsolute(spec.cwd) ? spec.cwd : join(inst.workdir, spec.cwd))
       : inst.workdir;
     const jobId = `host-job-${randomUUID()}`;
+    const needsStdin = spec.mode !== "headless" || spec.stdinText !== undefined;
     const child = spawn(spec.argv[0]!, [...spec.argv.slice(1)], {
       cwd,
-      stdio: [spec.mode === "headless" ? "ignore" : "pipe", "pipe", "pipe"],
+      stdio: [needsStdin ? "pipe" : "ignore", "pipe", "pipe"],
       env: { ...inst.env, ...(spec.env ?? {}) },
     });
+    if (spec.mode === "headless" && spec.stdinText !== undefined) {
+      child.stdin?.end(spec.stdinText, "utf8");
+    }
 
     const job: HostJob = {
       jobId,

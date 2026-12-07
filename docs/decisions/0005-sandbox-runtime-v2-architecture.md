@@ -1,6 +1,6 @@
 # 0005 模块设计：SandboxRuntime v2 与容器自主/兜底介入架构
 
-- 状态：已接受（`M1-a`–`M1-d` 已在 macOS 落地并验证通过；Linux KVM 复测及旧 `ManagedTaskDriver` 迁移到 `SandboxRuntimeV2` 后续跟进）
+- 状态：已接受（`M1-a`–`M1-d` 已在 macOS 落地并验证通过；`SandboxV2TaskRunner` 已在 ADR 0007 接管 `grounds.oci/v1` 与 `grounds.host/v1` 主执行路径。未完项：Linux KVM 实机复测、CLI 交互式 PTY 入口 `grounds work shell`、`steer` 自动拉起续跑作业，以及旧 `grounds.devcontainer/v1` 从 legacy `DevcontainerRuntime` 的完全迁移）
 - 日期：2026-12-06
 - 范围：细化 [0004 运行时选型](0004-sandbox-runtime-selection.md) 的工程架构，定义 `grounds.oci/v1` 环境格式、`SandboxRuntimeV2` 深端口契约、两级兜底介入与账本留痕机制、双驱动路由策略与渐进迁移路径。
 - 关联文档：[项目愿景第二版](../vision.md)、[软件设计原则](../software-design.md)、[0003 重启校准](0003-vision-v2-restart.md)、[0004 运行时选型](0004-sandbox-runtime-selection.md)、[现有沙箱端口](../../typescript/src/work/ports/sandbox-runtime.ts)、[现有沙箱聚合](../../typescript/src/work/domain/sandbox.ts)、[现有执行聚合](../../typescript/src/work/domain/agent-execution.ts)。

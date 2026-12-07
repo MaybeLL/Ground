@@ -195,7 +195,7 @@ export class MemorySandboxRuntimeV2 implements SandboxRuntimeV2 {
       spec,
       observation: { jobId, state: "running", runtimeBootId: bootId },
       logs: [chunk],
-      stdinReceived: [],
+      stdinReceived: spec.stdinText !== undefined ? [new TextEncoder().encode(spec.stdinText)] : [],
       resizes: [],
       detachedCount: 0,
     };

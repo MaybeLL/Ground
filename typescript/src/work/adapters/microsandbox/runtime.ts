@@ -3,6 +3,7 @@ import { accessSync, constants as fsConstants, realpathSync } from "node:fs";
 import { hostname } from "node:os";
 import { posix } from "node:path";
 import type * as MicrosandboxModule from "microsandbox";
+import { KeyedMutex } from "../keyed-mutex.js";
 import {
   SandboxRuntimeError,
   type ForkResult,
@@ -130,7 +131,7 @@ export class MicrosandboxAdapter implements SandboxRuntimeV2 {
   private readonly hostId: string;
   private readonly runtimeId: string;
   private readonly namePrefix: string;
-  private readonly locks = new Map<string, Promise<unknown>>();
+  private readonly mutex = new KeyedMutex();
   /** Tracks live forked child owners created in this process whose config labels inherited parent metadata. */
   private readonly forkedLedger = new Map<string, string>();
 
@@ -162,19 +163,7 @@ export class MicrosandboxAdapter implements SandboxRuntimeV2 {
   }
 
   async exclusive<T>(owner: RuntimeOwner, fn: () => Promise<T>): Promise<T> {
-    const key = this.sandboxName(owner);
-    const prev = this.locks.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    const tail = prev.then(() => gate, () => gate);
-    this.locks.set(key, tail);
-    await prev.catch(() => {});
-    try {
-      return await fn();
-    } finally {
-      release();
-      if (this.locks.get(key) === tail) this.locks.delete(key);
-    }
+    return this.mutex.run(this.sandboxName(owner), fn);
   }
 
   async ensureUp(owner: RuntimeOwner, spec: SandboxLaunchSpec): Promise<RuntimeInstance> {
@@ -414,8 +403,12 @@ export class MicrosandboxAdapter implements SandboxRuntimeV2 {
         if (spec.env && Object.keys(spec.env).length > 0) next = next.envs({ ...spec.env });
         if (spec.timeoutMs !== undefined) next = next.timeoutMilliseconds(spec.timeoutMs);
         // Critical ADR 0004/0005 invariant: headless jobs MUST bind stdinNull()
-        // so non-interactive agents (like `pi --print`) never block waiting for EOF.
-        return spec.mode === "headless" ? next.stdinNull() : next.tty(true).stdinPipe();
+        // when no stdinText is provided so non-interactive agents (like `pi --print`)
+        // never block waiting for EOF; stdin-fed providers (`codex`, `claude-code`)
+        // receive bounded stdinBytes with immediate EOF.
+        return spec.mode === "headless"
+          ? (spec.stdinText !== undefined ? next.stdinBytes(Buffer.from(spec.stdinText, "utf8")) : next.stdinNull())
+          : next.tty(true).stdinPipe();
       });
       const info = await job.inspect();
       return {
@@ -497,8 +490,10 @@ export class MicrosandboxAdapter implements SandboxRuntimeV2 {
     let sb: MsbSandbox;
     try {
       sb = await sdk.Sandbox.get(name);
-    } catch {
-      return null;
+    } catch (err) {
+      const mapped = mapSdkError(err, "unavailable");
+      if (mapped.code === "not-found") return null;
+      throw mapped;
     }
     try {
       const cfg = await sb.config();
@@ -507,8 +502,10 @@ export class MicrosandboxAdapter implements SandboxRuntimeV2 {
       const sandboxMatches = labels[LABEL_SANDBOX] === owner.sandboxId || this.forkedLedger.has(name) || Boolean(labels[LABEL_FORKED_FROM]);
       if (!ledgerMatches || !sandboxMatches) return null;
       return sb;
-    } catch {
-      return null;
+    } catch (err) {
+      const mapped = mapSdkError(err, "unavailable");
+      if (mapped.code === "not-found") return null;
+      throw mapped;
     }
   }
 

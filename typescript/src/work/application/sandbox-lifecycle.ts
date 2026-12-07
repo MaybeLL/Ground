@@ -121,12 +121,8 @@ export class SandboxLifecycle {
 
   private async v2BackendRuntime(backend: RuntimeBackend): Promise<SandboxRuntimeV2 | undefined> {
     if (!this.deps.router) return undefined;
-    const dummyEnv =
-      backend === "host"
-        ? { format: "grounds.host/v1" as const }
-        : { format: "grounds.oci/v1" as const, image: "node:22-alpine", network: { mode: "default" as const } };
-    const selected = await this.deps.router.select({ policy: backend, environment: dummyEnv });
-    return selected.ok ? selected.value.runtime : undefined;
+    const resolved = await this.deps.router.getRuntime(backend);
+    return resolved.ok ? resolved.value : undefined;
   }
 
   async lifecycle(requestId: string, runId: string, action: Action): Promise<Outcome<Result>> {
@@ -136,11 +132,23 @@ export class SandboxLifecycle {
       return sb ? { location: sb.location, backend: sb.runtime?.backend } : undefined;
     });
     const v2Runtime = pre?.backend ? await this.v2BackendRuntime(pre.backend) : undefined;
-    if (pre?.location && !v2Runtime) {
-      try {
-        const actual = await this.deps.runtime.location();
-        if (pre.location.hostId !== actual.hostId || pre.location.daemonId !== actual.daemonId) return fail("conflict", "sandbox belongs to a different Docker daemon or host");
-      } catch { return fail("unavailable", "the recorded Docker daemon cannot be reached"); }
+    if (pre?.location) {
+      if (v2Runtime) {
+        try {
+          const desc = await v2Runtime.describe();
+          const expectedRuntimeId = pre.location.runtimeId ?? pre.location.daemonId;
+          if (pre.location.hostId !== desc.location.hostId || expectedRuntimeId !== desc.location.runtimeId) {
+            return fail("conflict", `sandbox belongs to a different ${pre.backend} runtime or host`);
+          }
+        } catch (err) {
+          return fail("unavailable", `the recorded ${pre.backend} runtime cannot be reached: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      } else {
+        try {
+          const actual = await this.deps.runtime.location();
+          if (pre.location.hostId !== actual.hostId || pre.location.daemonId !== actual.daemonId) return fail("conflict", "sandbox belongs to a different Docker daemon or host");
+        } catch { return fail("unavailable", "the recorded Docker daemon cannot be reached"); }
+      }
     }
     const registration = await this.deps.units.run("write", r => this.reserve(r, requestId, runId, action));
     if (!registration.ok) return registration;
@@ -151,6 +159,12 @@ export class SandboxLifecycle {
     let pauseObservation: "paused" | "stopped" | "absent" | undefined;
     if (v2Runtime) {
       try {
+        const expected = await this.deps.units.run("read", async r => (await r.sandboxes.get(sandboxId))?.location);
+        const desc = await v2Runtime.describe();
+        const expectedRuntimeId = expected?.runtimeId ?? expected?.daemonId;
+        if (expected && (desc.location.hostId !== expected.hostId || desc.location.runtimeId !== expectedRuntimeId)) {
+          return fail("conflict", "the recorded SandboxRuntimeV2 host and runtime identity are required");
+        }
         await v2Runtime.exclusive(owner, async () => {
           const saved = await this.deps.units.run("read", r => r.intents.get(intent.id));
           if (saved?.state === "completed") return;
@@ -170,7 +184,9 @@ export class SandboxLifecycle {
             else throw new Error("cannot confirm that the owned runtime is quiescent");
           }
         });
-      } catch { return fail("unavailable", "cannot confirm the reserved SandboxRuntimeV2 operation"); }
+      } catch (err) {
+        return fail("unavailable", `cannot confirm the reserved SandboxRuntimeV2 operation: ${err instanceof Error ? err.message : String(err)}`);
+      }
     } else {
       try {
         const expected = await this.deps.units.run("read", async r => (await r.sandboxes.get(sandboxId))?.location);
