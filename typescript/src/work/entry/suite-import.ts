@@ -14,7 +14,7 @@ import type {
   ImportedMaterialInput,
   ImportSuiteInput,
 } from "../application/evaluation-suites.js";
-import type { JudgeIsolationMode } from "../application/rule-definitions.js";
+import type { JudgeIsolationMode, PiSourcePolicy, TraceInclusion } from "../application/rule-definitions.js";
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
@@ -112,12 +112,22 @@ function parseGraderSpec(raw: unknown, baseDir: string, field: string): Imported
       if (isolation !== undefined && isolation !== "auto" && isolation !== "container-readonly" && isolation !== "text-no-tools") {
         throw validation(field, "builtin-pi-judge isolation must be auto, container-readonly or text-no-tools");
       }
+      const includeTrace = raw.includeTrace as TraceInclusion | undefined;
+      if (includeTrace !== undefined && includeTrace !== "none" && includeTrace !== "events" && includeTrace !== "raw") {
+        throw validation(field, "builtin-pi-judge includeTrace must be none, events or raw");
+      }
+      const piSource = raw.piSource as PiSourcePolicy | undefined;
+      if (piSource !== undefined && piSource !== "auto" && piSource !== "bundled" && piSource !== "image" && piSource !== "override") {
+        throw validation(field, "builtin-pi-judge piSource must be auto, bundled, image or override");
+      }
       return {
         type: "builtin-pi-judge",
         ...(typeof raw.name === "string" ? { name: raw.name } : {}),
         rubric,
         scale: raw.scale as JsonValue,
         ...(isolation ? { isolation } : {}),
+        ...(includeTrace ? { includeTrace } : {}),
+        ...(piSource ? { piSource } : {}),
         ...(typeof raw.provider === "string" ? { provider: raw.provider } : {}),
         ...(typeof raw.model === "string" ? { model: raw.model } : {}),
         ...(typeof raw.environment === "string" ? { environment: raw.environment } : {}),

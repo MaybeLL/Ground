@@ -1,0 +1,447 @@
+// SandboxRuntimeV2-backed managed task execution driver (ADR 0005 & ADR 0007 S2).
+// Drives `grounds.oci/v1` (Microsandbox microVM preferred / Docker v2 fallback)
+// and `grounds.host/v1` (opt-in host execution) runs end-to-end without touching
+// legacy DevcontainerRuntime.
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { homedir, platform, tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  aggregateUsageEvents,
+  attachSandbox,
+  isTerminal,
+  markReady,
+  parseEnvironmentContent,
+  requestSandbox,
+  type AnyEnvironmentContent,
+  type IsolationLevel,
+  type JsonValue,
+  type RuntimeBackend,
+  type RuntimePolicy,
+  type UsageEventData,
+} from "../domain/index.js";
+import { finalMessageSlot, parseManagedDeclaration } from "../domain/managed-delivery.js";
+import type {
+  AgentProvider,
+  BlobSource,
+  CapturedTrace,
+  MountSpec,
+  ProviderName,
+  ResolvedSecret,
+  WorkUnitOfWork,
+} from "../ports/index.js";
+import type { ManagedContext, ManagedWorkers } from "../application/managed-workers.js";
+import { fail, fromRejection, succeed, type Outcome } from "../application/outcome.js";
+import type { RuntimeRouter } from "../application/runtime-router.js";
+import { blobChunkBytes } from "../ports/index.js";
+
+export interface SandboxV2TaskRunnerDeps {
+  readonly units: WorkUnitOfWork;
+  readonly workers: ManagedWorkers;
+  readonly router: RuntimeRouter;
+  readonly providers: Record<ProviderName, AgentProvider>;
+  readonly ledgerId: () => Promise<string>;
+  readonly now: () => string;
+  readonly newId: () => string;
+  /** Optional secret resolver (defaults to reading declared slot envVar from process.env in memory only). */
+  readonly resolveSecret?: (envVar: string) => string | undefined;
+  /** Optional command override (useful for tests or custom provider binaries). */
+  readonly commandOverride?: (ctx: {
+    provider: ProviderName;
+    model?: string;
+    prompt: string;
+    defaultArgv: readonly string[];
+    backend: RuntimeBackend;
+  }) => readonly string[];
+}
+
+export interface SandboxV2RunResult {
+  readonly runId: string;
+  readonly executionId: string;
+  readonly sandboxId: string;
+  readonly backend: RuntimeBackend;
+  readonly isolation: IsolationLevel;
+  readonly fallbackFrom?: { readonly backend: RuntimeBackend; readonly reason: string };
+  readonly status: "delivered" | "failed" | "cancelled";
+  readonly stage: string;
+}
+
+function bytesBlobSource(bytes: Buffer): BlobSource {
+  const digest = "sha256:" + createHash("sha256").update(bytes).digest("hex");
+  return {
+    digest,
+    byteLength: bytes.byteLength,
+    async *open() { yield bytes; },
+  };
+}
+
+function stagingRoot(): string {
+  if (platform() === "darwin") {
+    const dir = join(homedir(), ".cache", "grounds-v2-workspaces");
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+  return tmpdir();
+}
+
+function buildWorkerPrompt(ctx: ManagedContext): string {
+  const finalSlot = finalMessageSlot(ctx.task.kind, ctx.task.outputs ?? []);
+  if (finalSlot) {
+    return JSON.stringify({
+      task: ctx.task.summary,
+      criteria: ctx.task.criteria,
+      context: ctx.task.context ?? "",
+      outputContract: {
+        type: "working",
+        capture: "final-message",
+        slot: finalSlot.key,
+        instructions: "Answer the task directly in natural language or Markdown. Your final message will be archived automatically as answer.md.",
+      },
+    });
+  }
+  return JSON.stringify({
+    task: ctx.task.summary,
+    criteria: ctx.task.criteria,
+    context: ctx.task.context ?? "",
+    outputContract: {
+      ...(ctx.task.outputs?.length
+        ? { slots: ctx.task.outputs, artifacts: "Return artifacts as an array of {slot,files:[{path,source}]} relative to the workspace." }
+        : {}),
+      ...(ctx.task.kind === "working"
+        ? { type: "working", instructions: "Write files in the current workspace directory and declare them in a final JSON object." }
+        : { type: "coding", instructions: "Implement the task in /workspace, commit locally, and return JSON {candidate:{commit:\"<full-oid>\"}}." }),
+    },
+  });
+}
+
+function decodeProviderOutput(provider: AgentProvider, rawStdout: Buffer): {
+  finalMessage: string;
+  providerFailed: boolean;
+  trace: CapturedTrace;
+} {
+  const lines = rawStdout.toString("utf8").split(/\r?\n/);
+  const normalizedLines: string[] = [];
+  const usageEvents: UsageEventData[] = [];
+  let finalMessage = "";
+  let providerFailed = false;
+  let records = 0;
+  let convertedRecords = 0;
+  let eventCount = 0;
+  let invalidJson = 0;
+  let unknownRecords = 0;
+  let unknownParts = 0;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    records++;
+    let parsed: JsonValue;
+    try {
+      parsed = JSON.parse(trimmed) as JsonValue;
+    } catch {
+      invalidJson++;
+      continue;
+    }
+    const decoded = provider.decode(parsed);
+    unknownParts += decoded.unknownParts;
+    if (!decoded.events.length) {
+      unknownRecords++;
+      continue;
+    }
+    convertedRecords++;
+    for (const { event } of decoded.events) {
+      eventCount++;
+      normalizedLines.push(JSON.stringify(event));
+      if (event.kind === "message" && event.role === "assistant") {
+        finalMessage = event.text;
+      } else if (event.kind === "error") {
+        providerFailed = true;
+      } else if (event.kind === "usage") {
+        usageEvents.push(event);
+      }
+    }
+  }
+
+  const rawSource = bytesBlobSource(rawStdout);
+  const eventsBuf = Buffer.from(normalizedLines.join("\n") + (normalizedLines.length ? "\n" : ""), "utf8");
+  const eventsSource = bytesBlobSource(eventsBuf);
+  const usage = aggregateUsageEvents(usageEvents);
+
+  const trace: CapturedTrace = {
+    raw: rawSource,
+    events: eventsSource,
+    descriptor: {
+      format: "grounds.provider-trace/v1",
+      provider: provider.name,
+      raw: { digest: rawSource.digest, byteLength: rawSource.byteLength, chunkCount: Math.ceil(rawSource.byteLength / blobChunkBytes) },
+      events: { digest: eventsSource.digest, byteLength: eventsSource.byteLength, chunkCount: Math.ceil(eventsSource.byteLength / blobChunkBytes) },
+      records,
+      convertedRecords,
+      eventCount,
+      omissions: { invalidUtf8: 0, invalidJson, oversized: 0, unknownRecords, unknownParts, unserializableParts: 0 },
+      usage,
+    },
+    async dispose() {},
+  };
+
+  return { finalMessage, providerFailed, trace };
+}
+
+export class SandboxV2TaskRunner {
+  constructor(private readonly deps: SandboxV2TaskRunnerDeps) {}
+
+  async run(input: {
+    readonly runId: string;
+    readonly policy?: RuntimePolicy;
+    readonly timeoutMs?: number;
+    readonly workspaceHostDir?: string;
+    readonly extraEnv?: Readonly<Record<string, string>>;
+  }): Promise<Outcome<SandboxV2RunResult>> {
+    const contextRes = await this.deps.workers.context(input.runId);
+    if (!contextRes.ok) return contextRes;
+    const ctx = contextRes.value;
+
+    if (isTerminal(ctx.run)) {
+      return fail("conflict", `task run ${input.runId} is already ${ctx.run.status}`);
+    }
+    if (!ctx.run.environment) {
+      return fail("invalid", "managed task run requires a resolved environment revision");
+    }
+
+    const envRev = await this.deps.units.run("read", r =>
+      r.definitions.getRevision(ctx.run.environment!.revision.definitionId, ctx.run.environment!.revision.revisionId),
+    );
+    const parsedEnv = parseEnvironmentContent(envRev?.content);
+    if (!envRev || !parsedEnv.ok) {
+      return fail("conflict", "resolved environment revision cannot be parsed");
+    }
+    const environment: AnyEnvironmentContent = parsedEnv.value;
+    if (environment.format === "grounds.devcontainer/v1") {
+      return fail("unsupported", "grounds.devcontainer/v1 runs through legacy ManagedTaskDriver; use grounds.oci/v1 or grounds.host/v1 for SandboxRuntimeV2");
+    }
+
+    const selectedRes = await this.deps.router.select({
+      policy: input.policy ?? "auto",
+      environment,
+    });
+    if (!selectedRes.ok) return selectedRes;
+    const selected = selectedRes.value;
+
+    // Resolve declared OCI secret slots strictly in memory for Microsandbox TLS proxy.
+    const secrets: ResolvedSecret[] = [];
+    if (environment.format === "grounds.oci/v1" && environment.secretSlots?.length) {
+      const resolver = this.deps.resolveSecret ?? ((name: string) => process.env[name]);
+      for (const slot of environment.secretSlots) {
+        const value = resolver(slot.envVar);
+        if (!value) {
+          return fail("invalid", `required secret slot "${slot.name}" (env ${slot.envVar}) is not set on the host`);
+        }
+        secrets.push({ slot, value });
+      }
+    }
+
+    const provider = this.deps.providers[ctx.agent.provider];
+    if (!provider) return fail("unsupported", `provider ${ctx.agent.provider} is not registered`);
+
+    const ledgerId = await this.deps.ledgerId();
+    const descriptor = await selected.runtime.describe();
+    const ownsTempWorkspace = !input.workspaceHostDir;
+    const workspaceDir = input.workspaceHostDir ?? mkdtempSync(join(stagingRoot(), "run-"));
+
+    // 1. Provision Sandbox aggregate + start runtime instance
+    let sandboxId = ctx.sandbox?.id;
+    let instanceId = ctx.sandbox?.runtime?.instanceId;
+    const owner = () => ({ ledgerId, sandboxId: sandboxId! });
+
+    try {
+      if (!sandboxId) {
+        sandboxId = this.deps.newId();
+        const at = this.deps.now();
+        const created = requestSandbox({
+          id: sandboxId,
+          owner: { type: "task_run", id: ctx.run.id },
+          retention: ctx.run.retention,
+          location: {
+            hostId: descriptor.location.hostId,
+            daemonId: descriptor.location.runtimeId,
+            runtimeId: descriptor.location.runtimeId,
+          },
+          at,
+        });
+        if (!created.ok) return fromRejection(created.error);
+        const persisted = await this.deps.units.run("write", async r => {
+          const run = await r.taskRuns.get(ctx.run.id, { lock: true });
+          if (!run) return fail("not-found", "task run disappeared");
+          const attached = attachSandbox(run, { sandboxId: sandboxId! });
+          if (!attached.ok) return fromRejection(attached.error);
+          await r.sandboxes.create(created.value.state);
+          await r.taskRuns.save(attached.value.state, run.version);
+          return succeed({});
+        });
+        if (!persisted.ok) return persisted;
+      }
+
+      if (!instanceId) {
+        const mounts: MountSpec[] = [{ hostPath: workspaceDir, guestPath: "/workspace", mode: "rw" }];
+        const instance = await selected.runtime.ensureUp(owner(), {
+          environment,
+          mounts,
+          ...(input.extraEnv ? { env: input.extraEnv } : {}),
+          ...(secrets.length ? { secrets } : {}),
+          detached: true,
+        });
+        instanceId = instance.instanceId;
+
+        const marked = await this.deps.units.run("write", async r => {
+          const sb = await r.sandboxes.get(sandboxId!, { lock: true });
+          if (!sb) return fail("not-found", "sandbox disappeared");
+          if (sb.phase === "ready" && sb.runtime) return succeed({});
+          const ready = markReady(sb, {
+            workspace: { ref: workspaceDir, origin: "own" },
+            runtime: {
+              instanceId: instanceId!,
+              environmentRevisionId: envRev.id,
+              backend: selected.backend,
+              isolation: selected.isolation,
+            },
+            at: this.deps.now(),
+          });
+          if (!ready.ok) return fromRejection(ready.error);
+          await r.sandboxes.save(ready.value.state, sb.version);
+          return succeed({});
+        });
+        if (!marked.ok) return marked;
+      }
+
+      // 2. Reserve lease + launch headless provider job
+      const runnerId = `v2-${ctx.exec.id}`;
+      const reserved = await this.deps.workers.reserve(ctx.run.id, runnerId, ledgerId);
+      if (!reserved.ok) return reserved;
+
+      const prompt = buildWorkerPrompt(ctx);
+      const defaultArgv = [...provider.command(ctx.agent.model), prompt];
+      const argv = this.deps.commandOverride
+        ? [...this.deps.commandOverride({
+            provider: ctx.agent.provider,
+            ...(ctx.agent.model ? { model: ctx.agent.model } : {}),
+            prompt,
+            defaultArgv,
+            backend: selected.backend,
+          })]
+        : defaultArgv;
+
+      const workdir = environment.format === "grounds.oci/v1"
+        ? (environment.workdir ?? "/workspace")
+        : "/workspace";
+
+      const job = await selected.runtime.startJob(owner(), instanceId, {
+        argv,
+        cwd: workdir,
+        mode: "headless",
+        ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+        ...(input.extraEnv ? { env: input.extraEnv } : {}),
+      });
+
+      const begun = await this.deps.workers.begin(ctx.run.id, runnerId, job.jobId);
+      if (!begun.ok) return begun;
+
+      // 3. Stream logs until job finishes
+      const stdoutChunks: Buffer[] = [];
+      const stderrChunks: Buffer[] = [];
+      for await (const chunk of selected.runtime.streamLogs(owner(), instanceId, job.jobId, { follow: true })) {
+        const buf = Buffer.from(chunk.data);
+        if (chunk.source === "stderr") stderrChunks.push(buf);
+        else stdoutChunks.push(buf);
+      }
+
+      const deadline = Date.now() + (input.timeoutMs ?? 60_000);
+      let obs = await selected.runtime.inspectJob(owner(), instanceId, job.jobId);
+      while ((obs.state === "starting" || obs.state === "running") && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 25));
+        obs = await selected.runtime.inspectJob(owner(), instanceId, job.jobId);
+      }
+
+      const rawStdout = Buffer.concat(stdoutChunks);
+      const rawStderr = Buffer.concat(stderrChunks);
+      const decoded = decodeProviderOutput(provider, rawStdout);
+      const exitCode = obs.exitCode ?? (obs.state === "exited" ? 0 : 1);
+      const outcome: "succeeded" | "failed" = exitCode === 0 && !decoded.providerFailed && obs.state === "exited" ? "succeeded" : "failed";
+
+      // 4. Freeze output, metrics, and artifacts
+      const finalSlot = finalMessageSlot(ctx.task.kind, ctx.task.outputs ?? []);
+      let rejected = false;
+      let artifactEntries: { slot: string; files: { path: string; source: BlobSource }[] }[] = [];
+
+      if (finalSlot) {
+        const hasAnswer = outcome === "succeeded" && decoded.finalMessage.trim().length > 0;
+        rejected = !hasAnswer;
+        if (hasAnswer) {
+          artifactEntries = [{
+            slot: finalSlot.key,
+            files: [{ path: "answer.md", source: bytesBlobSource(Buffer.from(decoded.finalMessage, "utf8")) }],
+          }];
+        }
+      } else if (ctx.task.outputs?.length) {
+        const decl = parseManagedDeclaration(decoded.finalMessage, ctx.task.kind, ctx.task.outputs);
+        if (!decl) {
+          rejected = true;
+        } else {
+          try {
+            for (const entry of decl.artifacts) {
+              const guestPaths = entry.files.map(f => `/workspace/${f.source}`);
+              const read = await selected.runtime.readFiles(owner(), instanceId, guestPaths);
+              artifactEntries.push({
+                slot: entry.slot,
+                files: entry.files.map((f, idx) => ({
+                  path: f.path,
+                  source: bytesBlobSource(Buffer.from(read[idx]!.content)),
+                })),
+              });
+            }
+          } catch {
+            rejected = true;
+            artifactEntries = [];
+          }
+        }
+      }
+
+      const outSource = bytesBlobSource(Buffer.from(decoded.finalMessage, "utf8"));
+      const errSource = bytesBlobSource(rawStderr);
+      const frozen = await this.deps.workers.freezeOutput(
+        ctx.run.id,
+        job.jobId,
+        decoded.trace,
+        outSource,
+        errSource,
+        outcome,
+        undefined,
+        rejected,
+        artifactEntries,
+      );
+      if (!frozen.ok) return frozen;
+
+      const finished = await this.deps.workers.finish(ctx.run.id, job.jobId, undefined, rejected);
+      if (!finished.ok) return finished;
+
+      return succeed({
+        runId: finished.value.runId,
+        executionId: finished.value.executionId,
+        sandboxId: sandboxId!,
+        backend: selected.backend,
+        isolation: selected.isolation,
+        ...(selected.fallbackFrom ? { fallbackFrom: selected.fallbackFrom } : {}),
+        status: finished.value.status as "delivered" | "failed" | "cancelled",
+        stage: finished.value.stage,
+      });
+    } finally {
+      if (ctx.run.retention === "release") {
+        if (instanceId && sandboxId) {
+          await selected.runtime.destroy(owner(), instanceId).catch(() => {});
+        }
+        if (ownsTempWorkspace) {
+          rmSync(workspaceDir, { recursive: true, force: true });
+        }
+      }
+    }
+  }
+}

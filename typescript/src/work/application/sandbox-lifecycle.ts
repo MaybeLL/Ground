@@ -1,14 +1,15 @@
-import { completeRelease, completeReservation, failTransferredSetup, failInfrastructure, digestOf, isId, reserve, isTerminal, markBlocked, type Sandbox } from "../domain/index.js";
-import type { SandboxRuntimePort, WorkRepositories } from "../ports/index.js";
+import { completeRelease, completeReservation, failTransferredSetup, failInfrastructure, digestOf, isId, reserve, isTerminal, markBlocked, type RuntimeBackend, type Sandbox } from "../domain/index.js";
+import type { SandboxRuntimePort, SandboxRuntimeV2, WorkRepositories } from "../ports/index.js";
 import { fail, fromRejection, succeed, type Outcome } from "./outcome.js";
 import type { RetainedSetup } from "./retained-setup.js";
 import type { RequestContext } from "./requests.js";
+import type { RuntimeRouter } from "./runtime-router.js";
 
 type Action = "pause" | "release";
 type Result = { sandboxId: string; runId: string; phase: "blocked" | "paused" | "released" };
 
 export class SandboxLifecycle {
-  constructor(private readonly deps: RequestContext & { setup?: RetainedSetup; runtime: SandboxRuntimePort; ledgerId(): Promise<string> }) {}
+  constructor(private readonly deps: RequestContext & { setup?: RetainedSetup; runtime: SandboxRuntimePort; router?: RuntimeRouter; ledgerId(): Promise<string> }) {}
 
   async completeTransfer(runId: string, allowResume: boolean): Promise<Outcome<null | "preparing">> {
     const sandbox = await this.deps.units.run("read", async r => {
@@ -118,15 +119,27 @@ export class SandboxLifecycle {
 
   }
 
+  private async v2BackendRuntime(backend: RuntimeBackend): Promise<SandboxRuntimeV2 | undefined> {
+    if (!this.deps.router) return undefined;
+    const dummyEnv =
+      backend === "host"
+        ? { format: "grounds.host/v1" as const }
+        : { format: "grounds.oci/v1" as const, image: "node:22-alpine", network: { mode: "default" as const } };
+    const selected = await this.deps.router.select({ policy: backend, environment: dummyEnv });
+    return selected.ok ? selected.value.runtime : undefined;
+  }
+
   async lifecycle(requestId: string, runId: string, action: Action): Promise<Outcome<Result>> {
-    const expected = await this.deps.units.run("read",async r => {
-      const sb = (await r.taskRuns.get(runId))?.sandboxId;
-      return sb && (await r.sandboxes.get(sb))?.location;
+    const pre = await this.deps.units.run("read",async r => {
+      const sbId = (await r.taskRuns.get(runId))?.sandboxId;
+      const sb = sbId ? await r.sandboxes.get(sbId) : undefined;
+      return sb ? { location: sb.location, backend: sb.runtime?.backend } : undefined;
     });
-    if (expected) {
+    const v2Runtime = pre?.backend ? await this.v2BackendRuntime(pre.backend) : undefined;
+    if (pre?.location && !v2Runtime) {
       try {
         const actual = await this.deps.runtime.location();
-        if (expected.hostId !== actual.hostId || expected.daemonId !== actual.daemonId) return fail("conflict", "sandbox belongs to a different Docker daemon or host");
+        if (pre.location.hostId !== actual.hostId || pre.location.daemonId !== actual.daemonId) return fail("conflict", "sandbox belongs to a different Docker daemon or host");
       } catch { return fail("unavailable", "the recorded Docker daemon cannot be reached"); }
     }
     const registration = await this.deps.units.run("write", r => this.reserve(r, requestId, runId, action));
@@ -136,34 +149,58 @@ export class SandboxLifecycle {
     const { sandboxId, instanceId } = intent.payload as { sandboxId: string; instanceId: string };
     const owner = { ledgerId: await this.deps.ledgerId(), sandboxId };
     let pauseObservation: "paused" | "stopped" | "absent" | undefined;
-    try {
-      const expected = await this.deps.units.run("read", async r => (await r.sandboxes.get(sandboxId))?.location);
-      const location = await this.deps.runtime.location();
-      if (!expected || location.daemonId !== expected.daemonId || location.hostId !== expected.hostId) return fail("conflict", "the recorded Docker daemon and runtime host are required");
-      await this.deps.runtime.exclusive(owner, async () => {
-        const active = await this.deps.runtime.location();
-        if (active.daemonId !== expected.daemonId || active.hostId !== expected.hostId) throw new Error("runtime location changed");
-        const saved = await this.deps.units.run("read", r => r.intents.get(intent.id));
-        if (saved?.state === "completed") return;
-        const observed = await this.deps.runtime.observe(owner);
-        if (observed && observed.id !== instanceId) throw new Error("different instance under the ownership labels");
-        if (action === "release") {
-          if (observed) await this.deps.runtime.remove(owner, observed.id); else await this.deps.runtime.removeDependents?.(owner);
-        } else {
-          if (observed?.state === "running") await this.deps.runtime.pause(owner, observed.id);
-        }
-        const after = await this.deps.runtime.observe(owner);
-        if (action === "release") {
-          if (after) throw new Error("release could not be confirmed");
-        } else {
-          if (!after) pauseObservation = "absent";
-          else {
-            if (after.id !== instanceId || after.state === "running") throw new Error("cannot confirm that the owned runtime is quiescent");
-            pauseObservation = after.state;
+    if (v2Runtime) {
+      try {
+        await v2Runtime.exclusive(owner, async () => {
+          const saved = await this.deps.units.run("read", r => r.intents.get(intent.id));
+          if (saved?.state === "completed") return;
+          const observed = await v2Runtime.observe(owner);
+          if (observed && observed.instanceId !== instanceId) throw new Error("different instance under the ownership labels");
+          if (action === "release") {
+            if (observed) await v2Runtime.destroy(owner, observed.instanceId);
+          } else {
+            if (observed?.state === "running") await v2Runtime.pause(owner, observed.instanceId);
           }
-        }
-      });
-    } catch { return fail("unavailable", "cannot confirm the reserved container operation"); }
+          const after = await v2Runtime.observe(owner);
+          if (action === "release") {
+            if (after) throw new Error("release could not be confirmed");
+          } else {
+            if (!after) pauseObservation = "absent";
+            else if (after.state === "paused" || after.state === "stopped") pauseObservation = after.state;
+            else throw new Error("cannot confirm that the owned runtime is quiescent");
+          }
+        });
+      } catch { return fail("unavailable", "cannot confirm the reserved SandboxRuntimeV2 operation"); }
+    } else {
+      try {
+        const expected = await this.deps.units.run("read", async r => (await r.sandboxes.get(sandboxId))?.location);
+        const location = await this.deps.runtime.location();
+        if (!expected || location.daemonId !== expected.daemonId || location.hostId !== expected.hostId) return fail("conflict", "the recorded Docker daemon and runtime host are required");
+        await this.deps.runtime.exclusive(owner, async () => {
+          const active = await this.deps.runtime.location();
+          if (active.daemonId !== expected.daemonId || active.hostId !== expected.hostId) throw new Error("runtime location changed");
+          const saved = await this.deps.units.run("read", r => r.intents.get(intent.id));
+          if (saved?.state === "completed") return;
+          const observed = await this.deps.runtime.observe(owner);
+          if (observed && observed.id !== instanceId) throw new Error("different instance under the ownership labels");
+          if (action === "release") {
+            if (observed) await this.deps.runtime.remove(owner, observed.id); else await this.deps.runtime.removeDependents?.(owner);
+          } else {
+            if (observed?.state === "running") await this.deps.runtime.pause(owner, observed.id);
+          }
+          const after = await this.deps.runtime.observe(owner);
+          if (action === "release") {
+            if (after) throw new Error("release could not be confirmed");
+          } else {
+            if (!after) pauseObservation = "absent";
+            else {
+              if (after.id !== instanceId || after.state === "running") throw new Error("cannot confirm that the owned runtime is quiescent");
+              pauseObservation = after.state;
+            }
+          }
+        });
+      } catch { return fail("unavailable", "cannot confirm the reserved container operation"); }
+    }
     return this.deps.units.run("write", async r => {
       const saved = await r.intents.get(intent.id, { lock: true });
       if (saved?.state === "completed") return succeed(saved.result as Result);

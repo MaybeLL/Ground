@@ -117,10 +117,10 @@ export class DockerRuntimeV2Adapter implements SandboxRuntimeV2 {
         "docker runtime does not provide a host TLS secret proxy; refusing to inject plaintext secrets into container env",
       );
     }
-    if (spec.environment.format === "grounds.devcontainer/v1") {
+    if (spec.environment.format !== "grounds.oci/v1") {
       throw new SandboxRuntimeError(
         "unsupported-environment",
-        "use DevcontainerRuntime provisioning for grounds.devcontainer/v1 or supply a grounds.oci/v1 environment",
+        `docker runtime v2 requires grounds.oci/v1, not ${spec.environment.format}`,
       );
     }
     const env = spec.environment;

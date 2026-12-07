@@ -13,6 +13,8 @@ export interface JudgeMetadata {
   readonly judgeIsolation: JudgeIsolation;
   readonly containerIsolation?: IsolationLevel;
   readonly runtimeBackend?: RuntimeBackend;
+  readonly piSource?: "bundled" | "image" | "override";
+  readonly traceIncluded?: "none" | "events" | "raw";
   readonly rationale?: string;
   readonly evidence?: readonly string[];
   readonly metrics?: ExecutionMetrics;

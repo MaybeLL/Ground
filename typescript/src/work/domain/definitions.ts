@@ -1,5 +1,5 @@
 import { advance, conflict, digestOf, firstInvalid, invalid, isDigest, isId, isNonNegativeInteger, isText, isTimestamp, ok, unique, type Decision, type Digest, type Hasher, type Id, type JsonValue, type Result, type Timestamp, type Versioned } from "./kernel.js";
-import { parseOciEnvironmentContent } from "./environment.js";
+import { parseHostEnvironmentContent, parseOciEnvironmentContent } from "./environment.js";
 
 /** One mechanism for every versioned definition: a stable identity plus immutable revisions. */
 export type DefinitionKind = "task" | "agent" | "grader" | "environment" | "suite";
@@ -153,6 +153,10 @@ function validateContent(kind: DefinitionKind, content: JsonValue): Result<void>
   if (kind === "environment" && (content as Record<string, unknown>).format === "grounds.oci/v1") {
     const oci = parseOciEnvironmentContent(content);
     return oci.ok ? ok(undefined) : oci;
+  }
+  if (kind === "environment" && (content as Record<string, unknown>).format === "grounds.host/v1") {
+    const host = parseHostEnvironmentContent(content);
+    return host.ok ? ok(undefined) : host;
   }
   if (kind === "agent" && !isText((content as Record<string, unknown>).provider, 128)) return invalid("agent content needs a provider");
   if (kind === "suite") {

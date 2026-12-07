@@ -46,6 +46,19 @@ export async function archiveFiles(r:WorkRepositories,ctx:RequestContext,owner:{
 
 export async function readArtifact(r:WorkRepositories,id:string):Promise<SavedArtifact|undefined> {
   try {
+    const stored = await r.artifacts.get(id);
+    if (stored) {
+      return {
+        id: stored.id,
+        runId: stored.runId,
+        slot: stored.slot,
+        receipt: stored.receipt,
+        ...(stored.sessionId ? { sessionId: stored.sessionId } : {}),
+        ...(stored.executionId ? { executionId: stored.executionId } : {}),
+        files: stored.files.map(f => ({ path: f.path, content: f.content })),
+      };
+    }
+    // Backward-compatible read fallback for any legacy unmigrated intent record.
     const intent = await r.intents.findByRequest(id);
     if (intent?.kind !== "save-artifact" || intent.state !== "completed") return;
     const saved=intent.result as SavedArtifact|null;
@@ -86,8 +99,14 @@ export class Artifacts {
       const revision = await r.definitions.getRevision(run.taskRevision.definitionId,run.taskRevision.revisionId);
       const task = parseTaskContent(revision?.content);
       if (!task.ok || !task.value.outputs?.some(slot=>slot.key === input.slot)) return fail("invalid","output key is absent from the frozen task");
-      return succeed(await archiveFiles(r,this.ctx,{id:input.requestId,runId:run.id,slot:input.slot,...(input.sessionId ? {sessionId:input.sessionId} : {})},ordered));
+      const saved = await archiveFiles(r,this.ctx,{id:input.requestId,runId:run.id,slot:input.slot,...(input.sessionId ? {sessionId:input.sessionId} : {})},ordered);
+      await r.artifacts.save(saved, this.ctx.now());
+      return succeed(saved);
     });
+  }
+
+  async list(runId: string) {
+    return this.ctx.units.run("read", async r => succeed({ artifacts: await r.artifacts.listByTaskRun(runId) }));
   }
 
   async get(runId:string,id:string) {

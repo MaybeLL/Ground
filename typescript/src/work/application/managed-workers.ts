@@ -144,10 +144,7 @@ export class ManagedWorkers {
       for (const entry of artifacts) {
         const id=this.deps.newId();
         const saved=await archiveFiles(r,this.deps,{id,runId,slot:entry.slot,executionId:exec.id},entry.files);
-        const hash=digestOf(saved,this.deps.hash);
-        if (!hash.ok) throw new Error(hash.error.message);
-        await r.intents.register({id,requestId:id,requestHash:hash.value,kind:"save-artifact",subject:{type:"task_run",id:runId},
-          state:"completed",payload:{executionId:exec.id,slot:entry.slot},result:saved,createdAt:at,updatedAt:at,version:1});
+        await r.artifacts.save(saved, at);
         artifactItems.push({type:"artifact" as const,id,receipt:saved.receipt});
       }
       await r.executions.save(ended.value.state, exec.version);

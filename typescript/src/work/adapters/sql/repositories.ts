@@ -4,7 +4,7 @@ import {
 } from "../../domain/index.js";
 import {
   RequestConflict, StorageFailure,
-  type CompletionEvent, type CompletionEventRepository, type DefinitionRepository, type ExecutionRepository, type ExperimentRepository, type GradingRepository, type IntentRecord,
+  type ArtifactRecord, type ArtifactRepository, type CompletionEvent, type CompletionEventRepository, type DefinitionRepository, type ExecutionRepository, type ExperimentPlanRecord, type ExperimentPlanRepository, type ExperimentRepository, type GradingRepository, type IntentRecord,
   type IntentRepository, type IntentState, type ReadOptions, type SandboxRepository, type SequenceRepository, type TaskRunRepository, type WorkRepositories, type WorkRepository,
   type WorkUnitOfWork,
 } from "../../ports/index.js";
@@ -254,9 +254,124 @@ class SqlSequences implements SequenceRepository {
   }
 }
 
+class SqlArtifacts implements ArtifactRepository {
+  constructor(private readonly client: SQLClient, private readonly writable: boolean) {}
+
+  private decode(row: Record<string, unknown>): ArtifactRecord {
+    const raw = textOf(row.body_json);
+    if (digestText(raw) !== String(row.record_digest)) throw new StorageFailure("integrity", `artifact ${row.id} failed its digest check`, String(row.id));
+    let parsed: ArtifactRecord;
+    try { parsed = JSON.parse(raw) as ArtifactRecord; } catch { throw new StorageFailure("integrity", `artifact ${row.id} has invalid JSON`, String(row.id)); }
+    if (!parsed || parsed.id !== String(row.id) || parsed.runId !== String(row.task_run_id) || parsed.slot !== String(row.slot) || parsed.receipt !== String(row.receipt) || !Array.isArray(parsed.files)) {
+      throw new StorageFailure("integrity", `artifact ${row.id} columns disagree with its body`, String(row.id));
+    }
+    return parsed;
+  }
+
+  async get(id: Id): Promise<ArtifactRecord | undefined> {
+    const row = await this.client.get<Record<string, unknown>>("SELECT id, task_run_id, slot, receipt, created_at, record_digest, body_json FROM work_artifacts WHERE id = ?", [id]);
+    return row ? this.decode(row) : undefined;
+  }
+
+  async listByTaskRun(taskRunId: Id): Promise<ArtifactRecord[]> {
+    const rows = await this.client.all<Record<string, unknown>>("SELECT id, task_run_id, slot, receipt, created_at, record_digest, body_json FROM work_artifacts WHERE task_run_id = ? ORDER BY id", [taskRunId]);
+    return rows.map(r => this.decode(r));
+  }
+
+  async save(record: ArtifactRecord, createdAt: string): Promise<void> {
+    if (!this.writable) throw new StorageFailure("read-only", "a read unit cannot store artifacts", record.id);
+    const body = canonicalBody(record);
+    const digest = digestText(body);
+    try {
+      await isolateStatement(this.client, () =>
+        this.client.run(
+          "INSERT INTO work_artifacts (id, task_run_id, slot, receipt, created_at, record_digest, body_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          [record.id, record.runId, record.slot, record.receipt, record.createdAt ?? createdAt, digest, body],
+        ));
+    } catch (error) {
+      if (isDuplicateKeyError(error)) {
+        const existing = await this.get(record.id);
+        if (existing && canonicalBody(existing) === body) return;
+      }
+      throw asStorageFailure(error, `artifact ${record.id}`);
+    }
+  }
+}
+
+class SqlExperimentPlans implements ExperimentPlanRepository {
+  constructor(private readonly client: SQLClient, private readonly writable: boolean) {}
+
+  private decode(row: Record<string, unknown>): ExperimentPlanRecord {
+    const raw = textOf(row.body_json);
+    if (digestText(raw) !== String(row.record_digest)) throw new StorageFailure("integrity", `experiment plan ${row.id} failed its digest check`, String(row.id));
+    let parsed: ExperimentPlanRecord;
+    try { parsed = JSON.parse(raw) as ExperimentPlanRecord; } catch { throw new StorageFailure("integrity", `experiment plan ${row.id} has invalid JSON`, String(row.id)); }
+    if (!parsed || parsed.id !== String(row.id) || parsed.suite?.definitionId !== String(row.suite_definition_id) ||
+        parsed.suite?.revisionId !== String(row.suite_revision_id) || parsed.agent?.revisionId !== String(row.agent_revision_id)) {
+      throw new StorageFailure("integrity", `experiment plan ${row.id} columns disagree with its body`, String(row.id));
+    }
+    return parsed;
+  }
+
+  async get(id: Id): Promise<ExperimentPlanRecord | undefined> {
+    const row = await this.client.get<Record<string, unknown>>("SELECT id, suite_definition_id, suite_revision_id, agent_revision_id, created_at, record_digest, body_json FROM work_experiment_plans WHERE id = ?", [id]);
+    return row ? this.decode(row) : undefined;
+  }
+
+  async list(): Promise<ExperimentPlanRecord[]> {
+    const rows = await this.client.all<Record<string, unknown>>("SELECT id, suite_definition_id, suite_revision_id, agent_revision_id, created_at, record_digest, body_json FROM work_experiment_plans ORDER BY created_at DESC, id DESC");
+    return rows.map(r => this.decode(r));
+  }
+
+  async save(record: ExperimentPlanRecord): Promise<void> {
+    if (!this.writable) throw new StorageFailure("read-only", "a read unit cannot store experiment plans", record.id);
+    const body = canonicalBody(record);
+    const digest = digestText(body);
+    try {
+      await isolateStatement(this.client, () =>
+        this.client.run(
+          "INSERT INTO work_experiment_plans (id, suite_definition_id, suite_revision_id, agent_revision_id, created_at, record_digest, body_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          [record.id, record.suite.definitionId, record.suite.revisionId, record.agent.revisionId, record.createdAt, digest, body],
+        ));
+    } catch (error) {
+      if (isDuplicateKeyError(error)) {
+        const existing = await this.get(record.id);
+        if (existing && canonicalBody(existing) === body) return;
+      }
+      throw asStorageFailure(error, `experiment plan ${record.id}`);
+    }
+  }
+}
+
+/** Losslessly copy historical save-artifact and experiment-plan records from work_intents into Schema 3 tables. */
+export async function backfillSchema3FromIntents(client: SQLClient): Promise<void> {
+  const artifacts = new SqlArtifacts(client, true);
+  const plans = new SqlExperimentPlans(client, true);
+  const rows = await client.all<Record<string, unknown>>(
+    "SELECT id, kind, state, body_json FROM work_intents WHERE kind IN ('save-artifact', 'experiment-plan') AND state = 'completed' ORDER BY id",
+  );
+  for (const row of rows) {
+    let intent: IntentRecord;
+    try { intent = JSON.parse(textOf(row.body_json)) as IntentRecord; } catch { continue; }
+    if (row.kind === "save-artifact") {
+      const saved = intent.result as ArtifactRecord | null | undefined;
+      if (saved && typeof saved.id === "string" && typeof saved.runId === "string" && typeof saved.slot === "string" && typeof saved.receipt === "string" && Array.isArray(saved.files)) {
+        await artifacts.save(saved, intent.createdAt);
+      }
+    } else if (row.kind === "experiment-plan") {
+      const plan = intent.payload as unknown as ExperimentPlanRecord | null | undefined;
+      if (plan && typeof plan.id === "string" && plan.suite?.definitionId && plan.suite?.revisionId && plan.agent?.revisionId) {
+        await plans.save(plan);
+      }
+    }
+  }
+}
+
 export function repositoriesOver(client: SQLClient, writable: boolean): WorkRepositories {
   return {
     blobs: new SqlBlobStore(client, writable),
+    artifacts: new SqlArtifacts(client, writable),
+    experimentPlans: new SqlExperimentPlans(client, writable),
     definitions: new SqlDefinitions(new AggregateTable(client, definitionSpec, writable), client, writable),
     works: new SqlWorks(new AggregateTable(client, workSpec, writable)),
     taskRuns: new SqlTaskRuns(new AggregateTable(client, taskRunSpec, writable)),

@@ -6,7 +6,7 @@ import { createDefinition, createGrading, digestOf, finalMessageOutputs, default
 import { GRADING_REQUEST_COUNTER, type CodeArchivePort, type WorkRepositories } from "../ports/index.js";
 import type { ArchiveRepairs } from "./archive-repairs.js";
 import { admitTestMeasurement, type AcceptedTest } from "./test-measurements.js";
-import { agentGrader, builtinPiJudgeGrader, commandList, testGrader, fileRule, resolveRule, resolveSuiteGrader, type BuiltinPiJudgeGrader, type GraderSelection, type JudgeIsolationMode, type Rule, type TestGrader } from "./rule-definitions.js";
+import { agentGrader, builtinPiJudgeGrader, commandList, testGrader, fileRule, resolveRule, resolveSuiteGrader, type BuiltinPiJudgeGrader, type GraderSelection, type JudgeIsolationMode, type PiSourcePolicy, type Rule, type TestGrader, type TraceInclusion } from "./rule-definitions.js";
 import { fail, fromRejection, succeed, type Outcome } from "./outcome.js";
 import { once, type RequestContext } from "./requests.js";
 
@@ -30,7 +30,7 @@ export type ImportedMaterialInput = {
   readonly fromFile?: boolean;
 };
 export type ImportedGraderSpec =
-  | { readonly type: "builtin-pi-judge"; readonly name?: string; readonly rubric: string; readonly scale: JsonValue; readonly isolation?: JudgeIsolationMode; readonly provider?: string; readonly model?: string; readonly environment?: string; readonly environmentRevisionId?: string }
+  | { readonly type: "builtin-pi-judge"; readonly name?: string; readonly rubric: string; readonly scale: JsonValue; readonly isolation?: JudgeIsolationMode; readonly provider?: string; readonly model?: string; readonly includeTrace?: TraceInclusion; readonly piSource?: PiSourcePolicy; readonly environment?: string; readonly environmentRevisionId?: string }
   | { readonly type: "rule"; readonly name?: string; readonly operation: "equal-file-bytes" | "file-exists"; readonly pass: string; readonly fail: string }
   | { readonly type: "test"; readonly name?: string; readonly environment: string; readonly environmentRevisionId?: string; readonly commands: string[][]; readonly pass?: string; readonly fail?: string }
   | { readonly type: "ref"; readonly definitionId: string; readonly revisionId?: string };
@@ -354,6 +354,8 @@ export class EvaluationSuites {
             scale: normalizedScale,
             ...(spec.provider ? { provider: spec.provider } : {}),
             ...(spec.model ? { model: spec.model } : {}),
+            ...(spec.includeTrace ? { includeTrace: spec.includeTrace } : {}),
+            ...(spec.piSource ? { piSource: spec.piSource } : {}),
             ...(envRef ? { environment: envRef, environmentRevisionId: envRef.revisionId } : {}),
           };
           graderName = spec.name ?? `${input.name}-pi-judge`;

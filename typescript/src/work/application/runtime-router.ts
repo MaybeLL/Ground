@@ -57,20 +57,34 @@ export class RuntimeRouter {
       (environment.format === "grounds.oci/v1" && (environment.secretSlots?.length ?? 0) > 0);
     const needsAllowlist = environment.format === "grounds.oci/v1" && environment.network.mode === "allowlist";
 
-    // 1. devcontainer.json environments require Docker.
+    // 1. Host environments (`grounds.host/v1`) route exclusively to the explicit host backend.
+    if (environment.format === "grounds.host/v1") {
+      if (policy === "microsandbox" || policy === "docker") {
+        return fail("unsupported", `${policy} does not support grounds.host/v1; select host or auto`);
+      }
+      return this.selectSingle("host", { needsSecretProxy: false, needsAllowlist: false });
+    }
+
+    // 2. devcontainer.json environments require Docker.
     if (environment.format === "grounds.devcontainer/v1") {
-      if (policy === "microsandbox") {
-        return fail("unsupported", "microsandbox does not support grounds.devcontainer/v1; select docker or auto");
+      if (policy === "microsandbox" || policy === "host") {
+        return fail("unsupported", `${policy} does not support grounds.devcontainer/v1; select docker or auto`);
       }
       return this.selectSingle("docker", { needsSecretProxy, needsAllowlist });
     }
 
-    // 2. Explicit backend pins never silently fall back.
+    // 3. Explicit backend pins never silently fall back.
     if (policy === "microsandbox") {
       return this.selectSingle("microsandbox", { needsSecretProxy, needsAllowlist });
     }
     if (policy === "docker") {
       return this.selectSingle("docker", { needsSecretProxy, needsAllowlist });
+    }
+    if (policy === "host") {
+      if (needsSecretProxy || needsAllowlist) {
+        return fail("unsupported", "host runtime cannot enforce OCI secret proxy or network allowlist; use microsandbox or docker");
+      }
+      return this.selectSingle("host", { needsSecretProxy: false, needsAllowlist: false });
     }
 
     // 3. `auto` for `grounds.oci/v1`: prefer Microsandbox, allow honest fallback to Docker.

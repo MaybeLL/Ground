@@ -18,9 +18,22 @@ import type { SqlDialect } from "../../../sql-dialect.js";
  * owner of cross-aggregate consistency.
  */
 export const workTables = [
+  "work_experiment_plans", "work_artifacts",
   "work_evidence_chunks", "work_evidence", "work_completion_events", "work_intents", "work_counters", "work_experiment_members", "work_experiment_runs",
   "work_gradings", "work_executions", "work_sandboxes", "work_task_runs", "work_works", "work_revisions", "work_definitions",
 ] as const;
+
+/** Schema 3 first-class tables separating persisted Artifacts and ExperimentPlans from work_intents (ADR 0007). */
+export function schema3Statements(dialect: SqlDialect): string[] {
+  const id = dialect.boundedText(128);
+  const stamp = dialect.boundedText(40);
+  const digest = dialect.digestType;
+  const text = dialect.textType;
+  return [
+    `CREATE TABLE IF NOT EXISTS work_artifacts (id ${id} PRIMARY KEY, task_run_id ${id} NOT NULL, slot ${id} NOT NULL, receipt ${dialect.boundedText(256)} NOT NULL, created_at ${stamp} NOT NULL, record_digest ${digest} NOT NULL, body_json ${text} NOT NULL, UNIQUE (task_run_id, id), UNIQUE (task_run_id, slot, id))`,
+    `CREATE TABLE IF NOT EXISTS work_experiment_plans (id ${id} PRIMARY KEY, suite_definition_id ${id} NOT NULL, suite_revision_id ${id} NOT NULL, agent_revision_id ${id} NOT NULL, created_at ${stamp} NOT NULL, record_digest ${digest} NOT NULL, body_json ${text} NOT NULL, UNIQUE (suite_definition_id, id), UNIQUE (created_at, id))`,
+  ];
+}
 
 /** Content-addressed binary evidence, written and verified in bounded chunks. */
 export function evidenceSchemaStatements(dialect: SqlDialect): string[] {
@@ -53,5 +66,6 @@ export function workSchemaStatements(dialect: SqlDialect): string[] {
     `CREATE TABLE IF NOT EXISTS work_intents (id ${id} PRIMARY KEY, request_id ${id} NOT NULL UNIQUE, request_hash ${digest} NOT NULL, parent_intent_id ${id} NULL, kind ${word} NOT NULL, subject_type ${word} NOT NULL, subject_id ${id} NOT NULL, state ${word} NOT NULL, ${common}, UNIQUE (state, id), UNIQUE (parent_intent_id, id))`,
     `CREATE TABLE IF NOT EXISTS work_completion_events (seq ${dialect.eventSeqColumn}, id ${id} NOT NULL UNIQUE, parent_intent_id ${id} NOT NULL, event_type ${word} NOT NULL, created_at ${stamp} NOT NULL, delivered_at ${stamp} NULL, record_digest ${digest} NOT NULL, body_json ${text} NOT NULL, UNIQUE (delivered_at, seq))`,
     ...evidenceSchemaStatements(dialect),
+    ...schema3Statements(dialect),
   ];
 }

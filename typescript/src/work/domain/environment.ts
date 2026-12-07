@@ -1,14 +1,14 @@
 import { invalid, isDigest, isId, isText, ok, unique, type Result } from "./kernel.js";
 
 /** Runtime backend family that provisions and owns a sandbox instance. */
-export type RuntimeBackend = "microsandbox" | "docker";
-/** Caller routing policy: auto prefers microsandbox with explicit fallback rules. */
+export type RuntimeBackend = "microsandbox" | "docker" | "host";
+/** Caller routing policy: auto prefers microsandbox with explicit fallback rules; host is opt-in only. */
 export type RuntimePolicy = "auto" | RuntimeBackend;
 /** Isolation boundary provided by a runtime backend; never silently downgraded. */
-export type IsolationLevel = "microvm" | "shared-kernel";
+export type IsolationLevel = "microvm" | "shared-kernel" | "host";
 
-export const runtimeBackends: readonly RuntimeBackend[] = ["microsandbox", "docker"];
-export const isolationLevels: readonly IsolationLevel[] = ["microvm", "shared-kernel"];
+export const runtimeBackends: readonly RuntimeBackend[] = ["microsandbox", "docker", "host"];
+export const isolationLevels: readonly IsolationLevel[] = ["microvm", "shared-kernel", "host"];
 
 /**
  * Declares a secret slot required by an OCI environment.
@@ -47,7 +47,13 @@ export type OciEnvironmentContent = {
   readonly secretSlots?: readonly SecretSlotSpec[];
 };
 
-export type AnyEnvironmentContent = DevcontainerEnvironmentContent | OciEnvironmentContent;
+export type HostEnvironmentContent = {
+  readonly format: "grounds.host/v1";
+  readonly workdir?: string;
+  readonly inheritEnv?: readonly string[];
+};
+
+export type AnyEnvironmentContent = DevcontainerEnvironmentContent | OciEnvironmentContent | HostEnvironmentContent;
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
@@ -167,9 +173,36 @@ export function parseOciEnvironmentContent(content: unknown): Result<OciEnvironm
   });
 }
 
+export function parseHostEnvironmentContent(content: unknown): Result<HostEnvironmentContent> {
+  if (!isObject(content)) return invalid("host environment content must be an object");
+  if (content.format !== "grounds.host/v1") return invalid('host environment format must be "grounds.host/v1"');
+  const allowedKeys = new Set(["format", "workdir", "inheritEnv"]);
+  for (const key of Object.keys(content)) {
+    if (!allowedKeys.has(key)) return invalid(`unknown host environment field "${key}"`);
+  }
+  const { workdir, inheritEnv } = content;
+  if (workdir !== undefined && !isText(workdir, 1024)) {
+    return invalid("host environment workdir must be a non-empty path");
+  }
+  let parsedInherit: string[] | undefined;
+  if (inheritEnv !== undefined) {
+    if (!Array.isArray(inheritEnv) || !inheritEnv.every(v => typeof v === "string" && ENV_VAR_RE.test(v))) {
+      return invalid("host environment inheritEnv must be a list of valid environment variable names");
+    }
+    if (!unique(inheritEnv, v => v)) return invalid("host environment inheritEnv names must be unique");
+    parsedInherit = [...inheritEnv];
+  }
+  return ok({
+    format: "grounds.host/v1",
+    ...(workdir !== undefined ? { workdir } : {}),
+    ...(parsedInherit !== undefined ? { inheritEnv: parsedInherit } : {}),
+  });
+}
+
 export function parseEnvironmentContent(content: unknown): Result<AnyEnvironmentContent> {
   if (!isObject(content)) return invalid("environment content must be an object");
   if (content.format === "grounds.oci/v1") return parseOciEnvironmentContent(content);
+  if (content.format === "grounds.host/v1") return parseHostEnvironmentContent(content);
   if (content.format === "grounds.devcontainer/v1") {
     if (!isText(content.config, 1024 * 1024) || !isDigest(content.imageDigest)) {
       return invalid("devcontainer environment requires config and imageDigest");
@@ -182,5 +215,5 @@ export function parseEnvironmentContent(content: unknown): Result<AnyEnvironment
     }
     return ok(content as unknown as DevcontainerEnvironmentContent);
   }
-  return invalid('environment format must be "grounds.oci/v1" or "grounds.devcontainer/v1"');
+  return invalid('environment format must be "grounds.oci/v1", "grounds.host/v1" or "grounds.devcontainer/v1"');
 }

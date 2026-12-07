@@ -21,6 +21,8 @@ type Dependencies = RequestContext & {repairs:ArchiveRepairs;
   source:{freezeSource(path:string,baseline:string,remote:string):Promise<CasePlan["repository"]>}};
 
 export async function readExperiment(r:WorkRepositories,id:string) {
+  const stored = await r.experimentPlans.get(id);
+  if (stored) return stored as unknown as ExperimentPlan;
   const record = await r.intents.get(id);
   return record?.kind === "experiment-plan" && record.state === "completed" ? record.payload as ExperimentPlan : undefined;
 }
@@ -116,8 +118,7 @@ export class ExperimentPlans {
       const plan:ExperimentPlan = {id,name:input.name,suite:{...refOf(suite)},agent:{...refOf(agent)},cases,createdAt:at};
       const digest = digestOf(plan,this.deps.hash);
       if (!digest.ok) return fromRejection(digest.error);
-      await r.intents.register({id,requestId:"plan-"+id,requestHash:digest.value,kind:"experiment-plan",subject:{type:"experiment",id},
-        state:"completed",payload:plan,result:{digest:digest.value},createdAt:at,updatedAt:at,version:1});
+      await r.experimentPlans.save(plan as unknown as import("../ports/index.js").ExperimentPlanRecord);
       return succeed({experimentId:id,digest:digest.value,caseCount:cases.length});
     });
   }
@@ -181,6 +182,10 @@ export class ExperimentPlans {
       }
       return succeed({plan,batches});
     });
+  }
+
+  async list() {
+    return this.deps.units.run("read", async r => succeed({ experiments: await r.experimentPlans.list() }));
   }
 }
 

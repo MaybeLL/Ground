@@ -30,6 +30,7 @@ export interface PiJudgeContainerRequest {
   readonly prompt: string;
   readonly provider?: string;
   readonly model?: string;
+  readonly piSource?: "auto" | "bundled" | "image" | "override";
   readonly environment: OciEnvironmentContent;
   readonly runtimePolicy?: RuntimePolicy;
   readonly deliveryFiles: readonly PiJudgeFileEntry[];
@@ -41,6 +42,7 @@ export interface PiJudgeExecutionResult {
   readonly isolation: JudgeIsolation;
   readonly containerIsolation?: IsolationLevel;
   readonly runtimeBackend?: RuntimeBackend;
+  readonly resolvedPiSource?: "bundled" | "image" | "override";
   readonly exitCode: number;
   readonly providerFailed: boolean;
   readonly finalMessage: string;

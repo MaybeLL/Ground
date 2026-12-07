@@ -42,6 +42,7 @@ import {
 import type { BlobSource, PiJudgeExecutionResult, PiJudgeFileEntry, PiJudgePort } from "../ports/index.js";
 import { verifiedArtifact } from "./artifacts.js";
 import { casesOf, type Material } from "./evaluation-suites.js";
+import { gateEvidence } from "./grading.js";
 import { fail, fromRejection, succeed, type Outcome } from "./outcome.js";
 import type { RequestContext } from "./requests.js";
 import { builtinPiJudgeGrader, type BuiltinPiJudgeGrader } from "./rule-definitions.js";
@@ -203,6 +204,8 @@ export function buildPiJudgePrompt(input: {
   readonly scale: Scale;
   readonly answerText?: string;
   readonly referenceMaterials?: readonly { readonly role: string; readonly path: string; readonly text?: string }[];
+  readonly workerTrace?: { readonly mode: "events" | "raw"; readonly eventsJsonl?: string; readonly rawText?: string };
+  readonly hasMountedWorkerTrace?: boolean;
 }): string {
   const schemaHint =
     input.scale.form === "category"
@@ -228,6 +231,7 @@ export function buildPiJudgePrompt(input: {
       ...base,
       frozenAnswer: input.answerText ?? "",
       referenceMaterials: input.referenceMaterials ?? [],
+      ...(input.workerTrace ? { workerTrace: input.workerTrace } : {}),
     });
   }
 
@@ -236,6 +240,7 @@ export function buildPiJudgePrompt(input: {
     mounts: {
       delivery: "/grounds-delivery (read-only)",
       graderMaterials: "/grounds-grader (read-only)",
+      ...(input.hasMountedWorkerTrace ? { workerTrace: "/grounds-grader/worker-trace (read-only)" } : {}),
     },
     instructions: "Inspect the read-only delivery under /grounds-delivery and hidden reference materials under /grounds-grader using your read-only tools. Never attempt to modify files.",
   });
@@ -331,6 +336,34 @@ export class PiJudgeService {
         ? (taskRev.content as { context: string }).context
         : undefined;
 
+      // Optionally load worker trace blobs when grader explicitly opts into includeTrace ("events" | "raw")
+      const includeTrace = grader.includeTrace ?? "none";
+      let workerTraceEvents: Uint8Array | undefined;
+      let workerTraceRaw: Uint8Array | undefined;
+      if (includeTrace === "events" || includeTrace === "raw") {
+        const readBlob = async (ref: { digest: string; chunkCount: number }): Promise<Uint8Array | undefined> => {
+          const chunks: Uint8Array[] = [];
+          for (let i = 0; i < ref.chunkCount; i++) {
+            const c = await r.blobs.chunk(ref.digest, i);
+            if (!c) return undefined;
+            chunks.push(c);
+          }
+          const total = chunks.reduce((n, c) => n + c.byteLength, 0);
+          const merged = new Uint8Array(total);
+          let off = 0;
+          for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
+          return merged;
+        };
+        const archived = await gateEvidence(r, run);
+        for (const [key, ref] of archived) {
+          if (key.startsWith("events:") && !workerTraceEvents) {
+            workerTraceEvents = await readBlob(ref);
+          } else if (includeTrace === "raw" && key.startsWith("transcript:") && !workerTraceRaw) {
+            workerTraceRaw = await readBlob(ref);
+          }
+        }
+      }
+
       return succeed({
         grading,
         grader,
@@ -341,11 +374,14 @@ export class PiJudgeService {
         answerText,
         materials: binding.materials,
         ociEnv,
+        includeTrace,
+        ...(workerTraceEvents ? { workerTraceEvents } : {}),
+        ...(workerTraceRaw ? { workerTraceRaw } : {}),
       });
     });
 
     if (!loaded.ok) return loaded;
-    const { grader, task, taskContext, deliveryFiles, answerText, materials, ociEnv } = loaded.value;
+    const { grader, task, taskContext, deliveryFiles, answerText, materials, ociEnv, includeTrace, workerTraceEvents, workerTraceRaw } = loaded.value;
     const capture = task.outputs?.length === 1 ? task.outputs[0]!.capture : undefined;
     const hasNonTextMaterials = materials.some((m: Material) => m.role === "hidden-test" || m.executable === true);
     const isolation = resolveJudgeIsolation({
@@ -394,6 +430,12 @@ export class PiJudgeService {
       bytes: decodeBase64(m.base64),
       ...(m.executable ? { executable: true as const } : {}),
     }));
+    if (workerTraceEvents) {
+      graderMaterialFiles.push({ path: "worker-trace/events.jsonl", bytes: workerTraceEvents });
+    }
+    if (workerTraceRaw) {
+      graderMaterialFiles.push({ path: "worker-trace/raw.jsonl", bytes: workerTraceRaw });
+    }
     const referenceMaterialsText = isolation === "text-no-tools"
       ? materials.map((m: Material) => ({
           role: m.role,
@@ -401,6 +443,15 @@ export class PiJudgeService {
           text: decoder.decode(decodeBase64(m.base64)),
         }))
       : undefined;
+
+    const workerTracePrompt =
+      isolation === "text-no-tools" && includeTrace !== "none" && (workerTraceEvents || workerTraceRaw)
+        ? {
+            mode: includeTrace,
+            ...(workerTraceEvents ? { eventsJsonl: decoder.decode(workerTraceEvents) } : {}),
+            ...(workerTraceRaw ? { rawText: decoder.decode(workerTraceRaw) } : {}),
+          }
+        : undefined;
 
     const prompt = buildPiJudgePrompt({
       isolation,
@@ -413,6 +464,8 @@ export class PiJudgeService {
       scale: grader.scale,
       ...(answerText !== undefined ? { answerText } : {}),
       ...(referenceMaterialsText ? { referenceMaterials: referenceMaterialsText } : {}),
+      ...(workerTracePrompt ? { workerTrace: workerTracePrompt } : {}),
+      ...(isolation === "container-readonly" && (workerTraceEvents || workerTraceRaw) ? { hasMountedWorkerTrace: true } : {}),
     });
 
     let execResult: PiJudgeExecutionResult | undefined;
@@ -433,6 +486,7 @@ export class PiJudgeService {
           prompt,
           ...(grader.provider ? { provider: grader.provider } : {}),
           ...(grader.model ? { model: grader.model } : {}),
+          ...(grader.piSource ? { piSource: grader.piSource } : {}),
           environment: ociEnv,
           ...(input.runtimePolicy ? { runtimePolicy: input.runtimePolicy } : {}),
           deliveryFiles,
@@ -514,6 +568,8 @@ export class PiJudgeService {
         judgeIsolation: isolation,
         ...(execResult?.containerIsolation ? { containerIsolation: execResult.containerIsolation } : {}),
         ...(execResult?.runtimeBackend ? { runtimeBackend: execResult.runtimeBackend } : {}),
+        ...(execResult?.resolvedPiSource ? { piSource: execResult.resolvedPiSource } : {}),
+        traceIncluded: includeTrace,
         ...(parsedVerdict?.ok && parsedVerdict.value.rationale ? { rationale: parsedVerdict.value.rationale } : {}),
         ...(parsedVerdict?.ok && parsedVerdict.value.evidence ? { evidence: parsedVerdict.value.evidence } : {}),
         ...(execResult?.metrics ? { metrics: execResult.metrics } : {}),

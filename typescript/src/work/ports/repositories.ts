@@ -73,6 +73,38 @@ export interface ExperimentRepository extends AggregateRepository<ExperimentRun>
   findMemberByRequest(taskRunRequestId: Id): Promise<{ experimentRunId: Id; key: string } | undefined>;
 }
 
+/** First-class persisted non-Git delivery artifact (Schema 3, ADR 0007). */
+export interface ArtifactRecord {
+  readonly id: Id;
+  readonly runId: Id;
+  readonly slot: Id;
+  readonly receipt: string;
+  readonly sessionId?: Id;
+  readonly executionId?: Id;
+  readonly files: readonly { readonly path: string; readonly content: import("./blob-store.js").BlobRef }[];
+  readonly createdAt?: Timestamp;
+}
+export interface ArtifactRepository {
+  get(id: Id): Promise<ArtifactRecord | undefined>;
+  listByTaskRun(taskRunId: Id): Promise<ArtifactRecord[]>;
+  save(record: ArtifactRecord, createdAt: Timestamp): Promise<void>;
+}
+
+/** First-class persisted immutable experiment plan (Schema 3, ADR 0007). */
+export interface ExperimentPlanRecord {
+  readonly id: Id;
+  readonly name: string;
+  readonly suite: import("../domain/index.js").RevisionRef;
+  readonly agent: import("../domain/index.js").RevisionRef;
+  readonly cases: JsonValue;
+  readonly createdAt: Timestamp;
+}
+export interface ExperimentPlanRepository {
+  get(id: Id): Promise<ExperimentPlanRecord | undefined>;
+  list(): Promise<ExperimentPlanRecord[]>;
+  save(record: ExperimentPlanRecord): Promise<void>;
+}
+
 /** A step the system decided to take, recorded before it is taken so that a crash leaves something to reconcile. */
 export type IntentState = "registered" | "completed" | "failed";
 export interface IntentRecord extends Versioned {
@@ -126,6 +158,8 @@ export interface SequenceRepository { next(name: string): Promise<number> }
 
 export interface WorkRepositories {
   readonly blobs: import("./blob-store.js").BlobStore;
+  readonly artifacts: ArtifactRepository;
+  readonly experimentPlans: ExperimentPlanRepository;
   readonly definitions: DefinitionRepository;
   readonly works: WorkRepository;
   readonly taskRuns: TaskRunRepository;

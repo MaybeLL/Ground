@@ -209,20 +209,7 @@ async function createBenchHarness() {
         const { archiveFiles } = await import("../src/work/application/artifacts.js");
         const artId = `art-${runId}`;
         const saved = await archiveFiles(r, ctx, { id: artId, runId, slot: "answer", executionId }, [{ path: "answer.md", source: utf8Source(uniqueAnswer) }]);
-        const savedHash = hash(JSON.stringify(saved));
-        await r.intents.register({
-          id: artId,
-          requestId: artId,
-          requestHash: "sha256:" + savedHash,
-          kind: "save-artifact",
-          subject: { type: "task_run", id: runId },
-          state: "completed",
-          payload: { executionId, slot: "answer" },
-          result: saved,
-          createdAt: at,
-          updatedAt: at,
-          version: 1,
-        });
+        await r.artifacts.save(saved, at);
 
         const wStop = workerStopped(s2.value.state, { outcome: "succeeded", at });
         assert.equal(wStop.ok, true, wStop.ok ? "" : wStop.error.message);

@@ -42,6 +42,8 @@ export type AgentGrader = {
 
 export type JudgeIsolationMode = "auto" | "container-readonly" | "text-no-tools";
 export type ResolvedJudgeIsolation = "container-readonly" | "text-no-tools";
+export type TraceInclusion = "none" | "events" | "raw";
+export type PiSourcePolicy = "auto" | "bundled" | "image" | "override";
 
 export type BuiltinPiJudgeGrader = {
   strategy: "agent";
@@ -51,6 +53,8 @@ export type BuiltinPiJudgeGrader = {
   scale: { form: "category"; categories: string[] } | { form: "numeric"; min: number; max: number } | { form: "criteria" };
   provider?: string;
   model?: string;
+  includeTrace?: TraceInclusion;
+  piSource?: PiSourcePolicy;
   environment?: TestGrader["environment"];
   environmentRevisionId?: string;
 };
@@ -62,6 +66,8 @@ export function builtinPiJudgeGrader(content: JsonValue): BuiltinPiJudgeGrader |
   if (!isText(grader.rubric, 16384)) return undefined;
   if (grader.provider !== undefined && !isText(grader.provider, 128)) return undefined;
   if (grader.model !== undefined && !isText(grader.model, 256)) return undefined;
+  if (grader.includeTrace !== undefined && grader.includeTrace !== "none" && grader.includeTrace !== "events" && grader.includeTrace !== "raw") return undefined;
+  if (grader.piSource !== undefined && grader.piSource !== "auto" && grader.piSource !== "bundled" && grader.piSource !== "image" && grader.piSource !== "override") return undefined;
   if (grader.environmentRevisionId !== undefined) {
     if (grader.environment?.kind !== "environment" || grader.environment.revisionId !== grader.environmentRevisionId) return undefined;
   } else if (grader.environment !== undefined) {
@@ -141,6 +147,8 @@ export class RuleDefinitions {
     isolation?: JudgeIsolationMode;
     provider?: string;
     model?: string;
+    includeTrace?: TraceInclusion;
+    piSource?: PiSourcePolicy;
     environmentId?: string;
     environmentRevisionId?: string;
   }) {
@@ -151,6 +159,12 @@ export class RuleDefinitions {
       const isolation: JudgeIsolationMode = input.isolation ?? "auto";
       if (isolation !== "auto" && isolation !== "container-readonly" && isolation !== "text-no-tools") {
         return fail("invalid", "isolation must be auto, container-readonly or text-no-tools");
+      }
+      if (input.includeTrace !== undefined && input.includeTrace !== "none" && input.includeTrace !== "events" && input.includeTrace !== "raw") {
+        return fail("invalid", "includeTrace must be none, events or raw");
+      }
+      if (input.piSource !== undefined && input.piSource !== "auto" && input.piSource !== "bundled" && input.piSource !== "image" && input.piSource !== "override") {
+        return fail("invalid", "piSource must be auto, bundled, image or override");
       }
       if (input.provider !== undefined && !isText(input.provider, 128)) return fail("invalid", "invalid provider name");
       if (input.model !== undefined && !isText(input.model, 256)) return fail("invalid", "invalid model name");
@@ -175,6 +189,8 @@ export class RuleDefinitions {
         scale: normalizedScale,
         ...(input.provider ? { provider: input.provider } : {}),
         ...(input.model ? { model: input.model } : {}),
+        ...(input.includeTrace ? { includeTrace: input.includeTrace } : {}),
+        ...(input.piSource ? { piSource: input.piSource } : {}),
         ...(envRef ? { environment: envRef, environmentRevisionId: envRef.revisionId } : {}),
       };
       return this.store(r, input, content);

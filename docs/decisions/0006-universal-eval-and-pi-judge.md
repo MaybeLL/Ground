@@ -126,6 +126,7 @@ export interface OutputSlot {
 2. **可复现元数据固定**：每次 Agent Judge 评分都在 `GradingRecord` 中固定记录 `judgeProvider`、`judgeModel`、`rubricDigest`、`judgeIsolation` 以及 Judge 自身的原始轨迹、耗时和 Token 用量。
 3. **结构化裁决校验**：Judge 输出必须通过严格 Schema 校验（`criteria` 逐条结论 + 证据，或 `category` 必须命中声明类别 + 依据，或 `numeric` 落在 `[min, max]` + 依据）；解析失败或格式违规记为 `indeterminate` / grader fault，绝不降级成默认通过。
 4. **严守独立性与非目标边界**：日常开发验收仍严格遵循盲验冻结协议（`blind → freeze → reconcile → submit`），且评测与验收阶段均严禁人工介入；内置 Pi 能力只服务于独立验收与评测评分，不演变成 Grounds 自研的通用日常开发 Coding Agent。
+5. **增量演进（见 [0007 决策记录](0007-runtime-cutover-schema3-and-eval-refinements.md)）**：评测评分器默认不读取被测 Agent 过程轨迹，支持显式 `includeTrace: "none" | "events" | "raw"` 开关按需评审工具调用过程；容器只读档支持三层 `pi` 供给策略（默认只读挂载锁定纯 JS bundle 至 `node:22-alpine`，同时支持自定义镜像与 `GROUNDS_PI_CLI` 覆盖）。
 
 ## 5. 耗时与 Token 成本采集及跨批次对照（`experiment compare`）
 

@@ -97,7 +97,9 @@ function isValidRuntimeDescriptor(runtime: SandboxRuntimeInfo | undefined): bool
   if (runtime.backend !== undefined && !runtimeBackends.includes(runtime.backend)) return false;
   if (runtime.isolation !== undefined && !isolationLevels.includes(runtime.isolation)) return false;
   if ((runtime.backend !== undefined) !== (runtime.isolation !== undefined)) return false;
-  if (runtime.backend === "docker" && runtime.isolation === "microvm") return false;
+  if (runtime.backend === "docker" && runtime.isolation !== "shared-kernel") return false;
+  if (runtime.backend === "host" && runtime.isolation !== "host") return false;
+  if (runtime.backend === "microsandbox" && runtime.isolation !== "microvm") return false;
   return true;
 }
 

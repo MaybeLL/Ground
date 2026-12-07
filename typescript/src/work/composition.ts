@@ -6,7 +6,8 @@ import {ManagedEvaluators} from "./application/managed-evaluators.js";
 import { createHash } from "node:crypto";
 import { newUUIDv7 } from "../identity.js";
 import type { SQLStore } from "../sql-store.js";
-import { DockerRuntimeV2Adapter, GitTagArchive, GitWorktrees, MicrosandboxAdapter, PiJudgeRunner, probeDocker, probeMicrosandbox, SqlWorkUnitOfWork } from "./adapters/index.js";
+import { DockerRuntimeV2Adapter, GitTagArchive, GitWorktrees, HostRuntimeAdapter, MicrosandboxAdapter, PiJudgeRunner, probeDocker, probeHostRuntime, probeMicrosandbox, SqlWorkUnitOfWork } from "./adapters/index.js";
+import { SandboxV2TaskRunner } from "./driver/sandbox-v2-task-runner.js";
 import { ContainerIntervention } from "./application/container-intervention.js";
 import { PiJudgeService } from "./application/pi-judge.js";
 import { RuntimeRouter } from "./application/runtime-router.js";
@@ -44,15 +45,20 @@ import { ArchiveRepairs } from "./application/archive-repairs.js";
 import { CodeDelivery, Grading, TaskDefinitions, TaskExecution, type WorkApplication } from "./application/index.js";
 
 /** The work model over a ledger, with the real clock, identifiers, hash and git. */
-export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedTaskDriver;testDriver:TestGradingDriver} {
+export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedTaskDriver;testDriver:TestGradingDriver;v2Driver:SandboxV2TaskRunner} {
   const units = new SqlWorkUnitOfWork(store);
   const archive = new GitTagArchive();
   const shared = { units, clock: { now: () => new Date().toISOString() }, ids: { next: newUUIDv7 }, hash: (text: string) => createHash("sha256").update(text).digest("hex") };
   const context = { units, hash: shared.hash, now: shared.clock.now, newId: newUUIDv7 };
   const runtime = new DevcontainerRuntime(), ledgerId = async () => (await store.inspect()).database_id;
   const workspaces = new ManagedWorkspaces(), launcher = new DurableSandboxLauncher(workspaces);
+  const runtimeRouter = new RuntimeRouter([
+    { backend: "microsandbox", runtime: new MicrosandboxAdapter(), probe: probeMicrosandbox },
+    { backend: "docker", runtime: new DockerRuntimeV2Adapter(), probe: () => probeDocker() },
+    { backend: "host", runtime: new HostRuntimeAdapter(), probe: probeHostRuntime },
+  ]);
   const setup = new RetainedSetup({units, runtime, workspaces, launcher});
-  const lifecycle = new SandboxLifecycle({ ...context, runtime, ledgerId, setup });
+  const lifecycle = new SandboxLifecycle({ ...context, runtime, router: runtimeRouter, ledgerId, setup });
   const managed = { ...context, lifecycle, runtime, ledgerId, workspaces, launcher };
   const recovery = new SandboxRecovery(managed);
   const agents = new AgentDefinitions(context,commandLineProviders,archive);
@@ -81,10 +87,6 @@ export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedT
     process:new ContainerTestProcess(runtime,workspaces,new EvaluatorWorkspaces(workspaces,archive,artifacts.streams.bind(artifacts)))});
   const experiments = new ExperimentPlans({...context,repairs,source:archive});
   const members = new ExperimentMembers(context,agents,new ExperimentGrading(context,archive,repairs));
-  const runtimeRouter = new RuntimeRouter([
-    { backend: "microsandbox", runtime: new MicrosandboxAdapter(), probe: probeMicrosandbox },
-    { backend: "docker", runtime: new DockerRuntimeV2Adapter(), probe: () => probeDocker() },
-  ]);
   const intervention = new ContainerIntervention({ ctx: context, router: runtimeRouter, ledgerId });
   const piJudgeRunner = new PiJudgeRunner({
     selectRuntime: async (env, policy) => {
@@ -94,5 +96,14 @@ export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedT
     },
   });
   const piJudge = new PiJudgeService({ ctx: context, executor: piJudgeRunner, ledgerId });
-  return { evaluators,artifacts,experiments,members,experimentResults:new ExperimentResults(context),experimentComparison:new ExperimentComparison(context),tests,testDriver,workers,driver,agents, traces:new ProviderTraces(context,new ProviderTraceCapture()), lifecycle, sandboxes, environments, runtimeRouter, intervention, piJudge, rules, suites, repairs, tasks: new TaskDefinitions(shared), exec, grading: new Grading(shared), delivery };
+  const v2Driver = new SandboxV2TaskRunner({
+    units,
+    workers,
+    router: runtimeRouter,
+    providers: commandLineProviders,
+    ledgerId,
+    now: shared.clock.now,
+    newId: newUUIDv7,
+  });
+  return { evaluators,artifacts,experiments,members,experimentResults:new ExperimentResults(context),experimentComparison:new ExperimentComparison(context),tests,testDriver,workers,driver,v2Driver,agents, traces:new ProviderTraces(context,new ProviderTraceCapture()), lifecycle, sandboxes, environments, runtimeRouter, intervention, piJudge, rules, suites, repairs, tasks: new TaskDefinitions(shared), exec, grading: new Grading(shared), delivery };
 }

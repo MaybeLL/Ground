@@ -15,6 +15,11 @@ export async function inspectWorkIntegrity(client: SQLClient): Promise<Integrity
   }
   const scans: [string, (row: Record<string, unknown>) => Promise<unknown> | unknown][] = [
     ["work_evidence", row => r.blobs.verify(String(row.digest))],
+    ["work_artifacts", async row => {
+      const artifact = await r.artifacts.get(String(row.id));
+      for (const file of artifact?.files ?? []) await verifyRef(file.content);
+    }],
+    ["work_experiment_plans", row => r.experimentPlans.get(String(row.id))],
     ["work_definitions", row => r.definitions.get(String(row.id))],
     ["work_revisions", row => r.definitions.getRevision(String(row.definition_id), String(row.id))],
     ["work_works", row => r.works.get(String(row.id))],

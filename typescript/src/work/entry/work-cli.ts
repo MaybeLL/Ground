@@ -1,4 +1,5 @@
-import { commandList, type JudgeIsolationMode } from "../application/rule-definitions.js";
+import { commandList, type JudgeIsolationMode, type PiSourcePolicy, type TraceInclusion } from "../application/rule-definitions.js";
+import type { SandboxV2TaskRunner } from "../driver/sandbox-v2-task-runner.js";
 import { loadSuiteImportFile } from "./suite-import.js";
 // The `task`, `work` and `grade` command groups. Each action maps to one use
 // case; results are plain objects the outer envelope wraps. The operation id of
@@ -14,7 +15,7 @@ export const WORK_GROUPS = ["task", "work", "grade", "suite", "experiment"] as c
 export const WORK_WRITE_ACTIONS = new Set([
   "experiment:define", "experiment:launch", "experiment:resume", "experiment:cancel", "experiment:regrade",
   "grade:start-managed","grade:define-agent","grade:define-pi-judge","grade:run-pi-judge","grade:measure", "grade:resume-test","grade:resume-evaluator", "grade:define-test", "grade:define-rule", "suite:publish", "suite:import", "suite:measure",
-  "work:resume-managed", "work:define-agent", "work:import-trace", "work:prepare-sandbox", "work:pause-sandbox", "work:release-sandbox", "work:build-environment", "work:define-environment", "work:define-oci-environment", "work:intervene", "work:end-intervention", "work:steer", "task:create", "task:revise",
+  "work:resume-managed", "work:define-agent", "work:import-trace", "work:prepare-sandbox", "work:pause-sandbox", "work:release-sandbox", "work:build-environment", "work:define-environment", "work:define-oci-environment", "work:define-host-environment", "work:run-v2", "work:quick-run", "work:intervene", "work:end-intervention", "work:steer", "task:create", "task:revise",
   "work:save-artifact", "work:submit-artifacts", "work:start", "work:start-run", "work:continue", "work:branch", "work:select", "work:close", "work:register", "work:transcript", "work:deliver", "work:repair", "work:stop", "work:cancel",
   "grade:request", "grade:register", "grade:stage", "grade:command", "grade:submit", "grade:stop", "grade:cancel",
 ]);
@@ -105,7 +106,7 @@ export function parseGrade(json: unknown): Grade {
   return { form: "criteria", items };
 }
 
-export interface WorkEntryDependencies { readonly app: WorkApplication; readonly artifactFile:(path:string)=>Promise<{source:import("../application/artifacts.js").ArtifactSource;dispose():Promise<void>}>; readonly cwd: string; readonly readFile: (path: string) => string }
+export interface WorkEntryDependencies { readonly app: WorkApplication & { readonly v2Driver?: SandboxV2TaskRunner }; readonly artifactFile:(path:string)=>Promise<{source:import("../application/artifacts.js").ArtifactSource;dispose():Promise<void>}>; readonly cwd: string; readonly readFile: (path: string) => string }
 
 export async function executeWorkCommand(args: ParsedArgs, deps: WorkEntryDependencies): Promise<unknown> {
   const [group, action] = [args.positionals[0] ?? "", args.positionals[1] ?? ""];
@@ -137,6 +138,7 @@ async function experiment(args:ParsedArgs,action:string,app:WorkApplication,deps
     case "launch": return unwrap(await app.experiments.launch({requestId:requestId(args),experimentId:need(args,"experiment"),
       ...(raw(args,"repeat") === undefined ? {} : {repeatCount:integer(args,"repeat")}),...(raw(args,"concurrency") === undefined ? {} : {taskConcurrency:integer(args,"concurrency")})}));
     case "show": return unwrap(await app.experiments.show(need(args,"experiment")));
+    case "list": return unwrap(await app.experiments.list());
     case "results": return unwrap<object>(await app.experimentResults.inspect(batch()));
     case "compare": {
       if (!app.experimentComparison) throw validation("action", "experiment comparison is unavailable");
@@ -280,10 +282,130 @@ async function work(args: ParsedArgs, action: string, app: WorkApplication, deps
         expectedSeq: id || raw(args, "expected-seq") !== undefined ? integer(args, "expected-seq") : 0,
       }));
     }
+    case "define-host-environment": {
+      const id = text(args, "environment");
+      const inheritEnv = raw(args, "inherit-env") !== undefined ? many(args, "inherit-env") : undefined;
+      return unwrap(await app.environments.publishHost({
+        requestId: requestId(args),
+        name: need(args, "name"),
+        ...(raw(args, "workdir") !== undefined ? { workdir: resolve(deps.cwd, need(args, "workdir")) } : {}),
+        ...(inheritEnv ? { inheritEnv } : {}),
+        ...(id ? { definitionId: id } : {}),
+        expectedSeq: id || raw(args, "expected-seq") !== undefined ? integer(args, "expected-seq") : 0,
+      }));
+    }
+    case "run-v2": {
+      const v2 = deps.app.v2Driver;
+      if (!v2) throw validation("action", "SandboxRuntimeV2 driver is unavailable");
+      const policy = (text(args, "runtime") ?? "auto") as RuntimePolicy;
+      if (policy !== "auto" && policy !== "microsandbox" && policy !== "docker" && policy !== "host") {
+        throw validation("runtime", "must be auto, microsandbox, docker or host");
+      }
+      const timeoutMs = raw(args, "timeout-ms") !== undefined ? integer(args, "timeout-ms") : undefined;
+      const workspaceHostDir = text(args, "workspace") ? resolve(deps.cwd, need(args, "workspace")) : undefined;
+      return unwrap(await v2.run({
+        runId: need(args, "run"),
+        policy,
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        ...(workspaceHostDir ? { workspaceHostDir } : {}),
+      }));
+    }
+    case "quick-run": {
+      const v2 = deps.app.v2Driver;
+      if (!v2) throw validation("action", "SandboxRuntimeV2 driver is unavailable");
+      const op = requestId(args);
+      const kind = (text(args, "kind") ?? "working") as "coding" | "working";
+      if (kind !== "coding" && kind !== "working") throw validation("kind", "must be coding or working");
+      const useHost = flag(args, "host") || text(args, "runtime") === "host";
+      const policy = (text(args, "runtime") ?? (useHost ? "host" : "auto")) as RuntimePolicy;
+      if (policy !== "auto" && policy !== "microsandbox" && policy !== "docker" && policy !== "host") {
+        throw validation("runtime", "must be auto, microsandbox, docker or host");
+      }
+      let envId = text(args, "environment");
+      if (!envId) {
+        if (useHost) {
+          const envRes = unwrap(await app.environments.publishHost({
+            requestId: `${op}-env`,
+            name: text(args, "env-name") ?? "quick-host",
+            workdir: resolve(deps.cwd, text(args, "workspace") ?? "."),
+            expectedSeq: 0,
+          }));
+          envId = envRes.environmentId;
+        } else {
+          const envRes = unwrap(await app.environments.publishOci({
+            requestId: `${op}-env`,
+            name: text(args, "env-name") ?? "quick-oci",
+            image: text(args, "image") ?? "node:22-alpine",
+            network: { mode: "default" },
+            expectedSeq: 0,
+          }));
+          envId = envRes.environmentId;
+        }
+      }
+      let agentId = text(args, "agent");
+      let agentRevisionId = text(args, "agent-revision");
+      if (!agentId) {
+        const provider = (text(args, "provider") ?? "pi") as "codex" | "claude-code" | "pi";
+        if (provider !== "codex" && provider !== "claude-code" && provider !== "pi") {
+          throw validation("provider", "expected codex, claude-code or pi");
+        }
+        const agRes = unwrap(await app.agents.publish({
+          requestId: `${op}-agent`,
+          name: text(args, "agent-name") ?? `quick-${provider}`,
+          provider,
+          ...(text(args, "model") ? { model: text(args, "model")! } : {}),
+          expectedSeq: 0,
+        }));
+        agentId = agRes.agentId;
+        agentRevisionId = agRes.revisionId;
+      }
+      const captureRaw = text(args, "capture") ?? (kind === "working" ? "final-message" : undefined);
+      const outputs = kind === "working"
+        ? [{ key: text(args, "output-slot") ?? "answer", required: true, capture: (captureRaw === "files" ? "files" : "final-message") as "final-message" | "files" }]
+        : undefined;
+      const crit = criteria(args);
+      const title = need(args, "title");
+      const taskRes = unwrap(await app.tasks.createTask({
+        requestId: `${op}-task`,
+        kind,
+        summary: title,
+        criteria: crit.length ? crit : [{ statement: title }],
+        ...(outputs ? { outputs } : {}),
+        ...(text(args, "context") ? { context: text(args, "context")! } : {}),
+        ...(repository(args) ? { repository: repository(args)! } : {}),
+        environmentDefinitionId: envId,
+      }));
+      const started = unwrap(await app.exec.startWork({
+        requestId: `${op}-work`,
+        taskDefinitionId: taskRes.taskId,
+        taskRevisionId: taskRes.revisionId,
+        workerMode: "managed",
+        agent: {
+          definitionId: agentId,
+          ...(agentRevisionId ? { revisionId: agentRevisionId } : {}),
+          repositoryPath: resolve(deps.cwd, text(args, "repo") ?? "."),
+        },
+      }));
+      const timeoutMs = raw(args, "timeout-ms") !== undefined ? integer(args, "timeout-ms") : undefined;
+      const workspaceHostDir = text(args, "workspace") ? resolve(deps.cwd, need(args, "workspace")) : undefined;
+      const ran = unwrap(await v2.run({
+        runId: started.runId,
+        policy,
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        ...(workspaceHostDir ? { workspaceHostDir } : {}),
+      }));
+      return {
+        workId: started.workId,
+        taskId: taskRes.taskId,
+        environmentId: envId,
+        agentId,
+        ...ran,
+      };
+    }
     case "runtime-select": {
       if (!app.intervention) throw validation("action", "runtime router is unavailable");
       const policy = (text(args, "runtime") ?? "auto") as RuntimePolicy;
-      if (policy !== "auto" && policy !== "microsandbox" && policy !== "docker") throw validation("runtime", "must be auto, microsandbox or docker");
+      if (policy !== "auto" && policy !== "microsandbox" && policy !== "docker" && policy !== "host") throw validation("runtime", "must be auto, microsandbox, docker or host");
       return unwrap(await app.intervention.selectRuntime({ environmentId: need(args, "environment"), revisionSeq: integer(args, "revision"), policy }));
     }
     case "interventions": {
@@ -375,6 +497,7 @@ async function work(args: ParsedArgs, action: string, app: WorkApplication, deps
       } finally {await Promise.all(cleanups.map(dispose=>dispose()));}
     }
     case "artifact": return {artifact:unwrap(await app.artifacts.get(need(args,"run"),need(args,"artifact")))};
+    case "artifacts": return unwrap(await app.artifacts.list(need(args, "run")));
     case "artifact-file": {
       const {data,...metadata} = unwrap(await app.artifacts.chunk(need(args,"run"),need(args,"artifact"),need(args,"path"),integer(args,"chunk")));
       return {...metadata,base64:Buffer.from(data).toString("base64")};
@@ -455,12 +578,22 @@ async function grade(args: ParsedArgs, action: string, app: WorkApplication, dep
       if (isolation !== undefined && isolation !== "auto" && isolation !== "container-readonly" && isolation !== "text-no-tools") {
         throw validation("isolation", "must be auto, container-readonly or text-no-tools");
       }
+      const includeTrace = text(args, "include-trace") as TraceInclusion | undefined;
+      if (includeTrace !== undefined && includeTrace !== "none" && includeTrace !== "events" && includeTrace !== "raw") {
+        throw validation("include-trace", "must be none, events or raw");
+      }
+      const piSource = text(args, "pi-source") as PiSourcePolicy | undefined;
+      if (piSource !== undefined && piSource !== "auto" && piSource !== "bundled" && piSource !== "image" && piSource !== "override") {
+        throw validation("pi-source", "must be auto, bundled, image or override");
+      }
       return unwrap(await app.rules.publishBuiltinPiJudge({
         requestId: requestId(args),
         name: need(args, "name"),
         rubric: need(args, "rubric"),
         scale,
         ...(isolation ? { isolation } : {}),
+        ...(includeTrace ? { includeTrace } : {}),
+        ...(piSource ? { piSource } : {}),
         ...(text(args, "provider") ? { provider: text(args, "provider")! } : {}),
         ...(text(args, "model") ? { model: text(args, "model")! } : {}),
         ...(text(args, "environment") ? { environmentId: text(args, "environment")! } : {}),
@@ -517,7 +650,7 @@ async function grade(args: ParsedArgs, action: string, app: WorkApplication, dep
 
 export const workHelp = (): string => [
   "grounds experiment define --name NAME --suite ID --revision N --agent ID --agent-revision REV [--repo PATH --overrides FILE]",
-  "grounds experiment launch --experiment ID [--repeat N --concurrency N] | experiment show --experiment ID",
+  "grounds experiment launch --experiment ID [--repeat N --concurrency N] | experiment show --experiment ID | experiment list",
   "grounds experiment results|resume|cancel --batch ID | experiment compare --batch B1 --batch B2 [--batch B3...] | experiment member --batch ID --member KEY | experiment regrade --batch ID --member KEY --binding KEY",
   "grounds grade measure --run RUN --delivery ID --grader ID --grader-revision ID --answer-path PATH [--reference-run RUN --reference-delivery ID --reference-path PATH]",
   "grounds grade test-status|resume-test --grading ID | grade test-output --grading ID --step N --stream stdout|stderr --chunk N",
@@ -537,7 +670,8 @@ export const workHelp = (): string => [
   "grounds work import-trace --run RUN --session SESSION --provider codex|claude-code|pi --file FILE --digest SHA256 | work trace --run RUN --digest SHA256 --stream raw|events --chunk N",
   "grounds work prepare-sandbox --run RUN [--repo PATH] | work reconcile-sandbox --run RUN | work pause-sandbox|release-sandbox --run RUN",
   "grounds work define-environment --name NAME --devcontainer FILE --image-digest SHA256 [--lockfile FILE] [--environment ID --expected-seq N] | work environment --environment ID --revision N",
-  "grounds work define-oci-environment --name NAME --image REF [--image-digest SHA256 --cpus N --memory-mib N --workdir PATH --network default|disabled|allowlist --allow-host HOST... --secret-slots FILE] | work runtime-select --environment ID --revision N [--runtime auto|microsandbox|docker]",
+  "grounds work define-oci-environment --name NAME --image REF [--image-digest SHA256 --cpus N --memory-mib N --workdir PATH --network default|disabled|allowlist --allow-host HOST... --secret-slots FILE] | work define-host-environment --name NAME [--workdir PATH --inherit-env VAR...] | work runtime-select --environment ID --revision N [--runtime auto|microsandbox|docker|host]",
+  "grounds work run-v2 --run RUN [--runtime auto|microsandbox|docker|host --timeout-ms N --workspace PATH] | work quick-run --title TEXT [--criterion TEXT... --kind working|coding --capture final-message|files --provider pi|claude-code|codex --model M --image REF|--host --runtime auto|microsandbox|docker|host]",
   "grounds work interventions --run RUN | work intervene --run RUN --kind container-shell|stop-and-steer|agent-takeover [--actor cli|web-ui --reason TEXT] | work end-intervention --run RUN --intervention ID | work steer --run RUN --instruction TEXT",
   "grounds work sandbox-context --run RUN --session SESSION (resolve the host workspace and devcontainer exec argv prefix)",
   "grounds work host-capacity [--slots N] (shared local worker and evaluator Agent slots; default 20)",

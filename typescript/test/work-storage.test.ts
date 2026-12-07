@@ -455,6 +455,7 @@ for (const backend of backends) test(`${backend}: upgrade a populated work ledge
     await units.run("write",r=>r.taskRuns.create(aRun("retain-me")));
     await store.transaction(true,async c=>{
       // DDL is committed independently on MySQL; this fixture owns its whole database.
+      await c.exec("DROP TABLE work_experiment_plans"); await c.exec("DROP TABLE work_artifacts");
       await c.exec("DROP TABLE work_evidence_chunks"); await c.exec("DROP TABLE work_evidence");
       await c.run("UPDATE schema_metadata SET schema_version = 1");
     });
@@ -511,4 +512,90 @@ for (const backend of backends) test(`${backend}: upgrade a populated work ledge
     await store.transaction(true,c=>c.run("UPDATE work_evidence_chunks SET bytes = ? WHERE digest = ? AND ordinal = 1",[Buffer.from("replaced"),digest]));
     assert.equal((await store.inspectIntegrity()).report.valid,false);
   } finally {await fixture.close();}
+});
+
+for (const backend of backends) test(`${backend}: upgrade a Schema 2 ledger to Schema 3 and backfill artifacts and experiment plans from work_intents`, { skip: backendSkip(backend) }, async () => {
+  const fixture = await openLedger(backend);
+  try {
+    const { store } = fixture;
+    const identity = (await store.open()).database_id;
+    const units = new SqlWorkUnitOfWork(store);
+    const { createHash } = await import("node:crypto");
+    const bodyBytes = Buffer.from("# Migrated Answer\n", "utf8");
+    const blobDigest = "sha256:" + createHash("sha256").update(bodyBytes).digest("hex");
+    const blobRef = await units.run("write", r => r.blobs.put({
+      digest: blobDigest,
+      byteLength: bodyBytes.byteLength,
+      open: async function* () { yield bodyBytes; },
+    }));
+
+    // Seed legacy Schema 2 records inside work_intents and roll schema_version back to 2
+    const legacyArtifact = {
+      id: "art-legacy-1",
+      runId: "run-legacy-1",
+      slot: "answer",
+      receipt: "artifact:" + blobDigest,
+      files: [{ path: "answer.md", content: blobRef }],
+    };
+    const legacyPlan = {
+      id: "plan-legacy-1",
+      name: "legacy-qa-exp",
+      suite: { kind: "suite", definitionId: "suite-1", revisionId: "srev-1", seq: 1, digest: blobDigest },
+      agent: { kind: "agent", definitionId: "agent-1", revisionId: "arev-1", seq: 1, digest: blobDigest },
+      cases: [],
+      createdAt: "2026-12-01T00:00:00.000Z",
+    };
+    await units.run("write", async r => {
+      await r.intents.register({
+        id: "intent-art-1",
+        requestId: "art-legacy-1",
+        requestHash: blobDigest,
+        kind: "save-artifact",
+        subject: { type: "task_run", id: "run-legacy-1" },
+        state: "completed",
+        payload: { slot: "answer" },
+        result: legacyArtifact,
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        version: 1,
+      });
+      await r.intents.register({
+        id: "plan-legacy-1",
+        requestId: "plan-plan-legacy-1",
+        requestHash: blobDigest,
+        kind: "experiment-plan",
+        subject: { type: "experiment", id: "plan-legacy-1" },
+        state: "completed",
+        payload: legacyPlan,
+        result: { digest: blobDigest },
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        version: 1,
+      });
+    });
+
+    await store.transaction(true, async c => {
+      await c.exec("DROP TABLE work_experiment_plans");
+      await c.exec("DROP TABLE work_artifacts");
+      await c.run("UPDATE schema_metadata SET schema_version = 2");
+    });
+
+    assert.equal((await store.inspect()).schema_version, 2);
+    const upgraded = await store.upgrade(identity);
+    assert.equal(upgraded.schema_version, SCHEMA_VERSION);
+
+    const migratedArt = await units.run("read", r => r.artifacts.get("art-legacy-1"));
+    assert.deepEqual(migratedArt, legacyArtifact);
+    const byRun = await units.run("read", r => r.artifacts.listByTaskRun("run-legacy-1"));
+    assert.equal(byRun.length, 1);
+
+    const migratedPlan = await units.run("read", r => r.experimentPlans.get("plan-legacy-1"));
+    assert.equal(migratedPlan?.name, "legacy-qa-exp");
+    const allPlans = await units.run("read", r => r.experimentPlans.list());
+    assert.equal(allPlans.length, 1);
+
+    assert.equal((await store.inspectIntegrity()).report.valid, true);
+  } finally {
+    await fixture.close();
+  }
 });

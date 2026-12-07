@@ -5,9 +5,10 @@
 //    mounts delivery and hidden grader materials with `readonly: true`, executes `pi --tools read,grep,find,ls`
 //    in headless mode (`.stdinNull()`), collects JSONL events + usage, and always removes the ephemeral container.
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir, platform, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   aggregateUsageEvents,
   type IsolationLevel,
@@ -44,6 +45,48 @@ export interface PiJudgeRunnerOptions {
   readonly selectRuntime?: (env: OciEnvironmentContent, policy?: RuntimePolicy) => Promise<PiJudgeRuntimeSelection>;
   /** Optional extra environment variables passed into text-no-tools or container executions. */
   readonly env?: Record<string, string>;
+  /** Optional explicit path to pure-JS Pi CLI bundle (overrides GROUNDS_PI_CLI / bundled lookup). */
+  readonly bundledPiCliPath?: string;
+}
+
+/**
+ * Three-tier Pi CLI bundle resolution for `container-readonly` (ADR 0007 §1.4):
+ * 1. Explicit override (`GROUNDS_PI_CLI` or `bundledPiCliPath`) -> "override"
+ * 2. Local installed pure-JS `@earendil-works/pi-coding-agent` bundle -> "bundled"
+ * 3. Otherwise rely on `pi` installed in the custom OCI image -> "image"
+ */
+export function resolveHostPiBundle(opts: {
+  policy?: "auto" | "bundled" | "image" | "override";
+  overridePath?: string;
+} = {}): { source: "bundled" | "override"; bundleDir: string; entryFile: string } | undefined {
+  if (opts.policy === "image") return undefined;
+  const envOverride = opts.overridePath ?? process.env.GROUNDS_PI_CLI;
+  if (envOverride && existsSync(envOverride)) {
+    const resolved = realpathSync(envOverride);
+    return { source: "override", bundleDir: dirname(resolved), entryFile: basename(resolved) };
+  }
+  if (opts.policy === "override") return undefined;
+
+  // Try module resolution first (when bundled as a dependency)
+  try {
+    const req = createRequire(import.meta.url);
+    const resolved = realpathSync(req.resolve("@earendil-works/pi-coding-agent/dist/bundle/cli.js"));
+    if (existsSync(resolved)) {
+      return { source: "bundled", bundleDir: dirname(resolved), entryFile: basename(resolved) };
+    }
+  } catch { /* fall through to well-known global install locations */ }
+
+  const candidates = [
+    join(homedir(), ".npm-global", "lib", "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js"),
+    "/usr/local/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      const resolved = realpathSync(candidate);
+      return { source: "bundled", bundleDir: dirname(resolved), entryFile: basename(resolved) };
+    }
+  }
+  return undefined;
 }
 
 function decodePiJsonl(rawStdout: Buffer, wallDurationMs: number): {
@@ -195,28 +238,44 @@ export class PiJudgeRunner implements PiJudgePort {
       materializeFiles(deliveryDir, request.deliveryFiles);
       materializeFiles(graderDir, request.graderMaterials);
 
+      const bundle = this.options.containerPiCommand
+        ? undefined
+        : resolveHostPiBundle({
+            ...(request.piSource ? { policy: request.piSource } : {}),
+            ...(this.options.bundledPiCliPath ? { overridePath: this.options.bundledPiCliPath } : {}),
+          });
+      const resolvedPiSource: "bundled" | "image" | "override" = bundle ? bundle.source : "image";
+
+      const mounts: Array<{ hostPath: string; guestPath: string; mode: "ro" | "rw" }> = [
+        { hostPath: deliveryDir, guestPath: "/grounds-delivery", mode: "ro" },
+        { hostPath: graderDir, guestPath: "/grounds-grader", mode: "ro" },
+      ];
+      if (bundle) {
+        mounts.push({ hostPath: bundle.bundleDir, guestPath: "/opt/grounds-pi", mode: "ro" });
+      }
+
       const instance = await selected.runtime.ensureUp(owner, {
         environment: request.environment,
-        mounts: [
-          { hostPath: deliveryDir, guestPath: "/grounds-delivery", mode: "ro" },
-          { hostPath: graderDir, guestPath: "/grounds-grader", mode: "ro" },
-        ],
+        mounts,
         detached: true,
         ...(this.options.env ? { env: this.options.env } : {}),
       });
       instanceId = instance.instanceId;
 
+      const basePiArgs = [
+        ...piProvider.command(request.model, "evaluator").slice(1),
+        ...(request.provider ? ["--provider", request.provider] : []),
+        request.prompt,
+      ];
       const cmd = this.options.containerPiCommand
         ? [...this.options.containerPiCommand({
             ...(request.provider ? { provider: request.provider } : {}),
             ...(request.model ? { model: request.model } : {}),
             prompt: request.prompt,
           })]
-        : [
-            ...piProvider.command(request.model, "evaluator"),
-            ...(request.provider ? ["--provider", request.provider] : []),
-            request.prompt,
-          ];
+        : bundle
+          ? ["node", `/opt/grounds-pi/${bundle.entryFile}`, ...basePiArgs]
+          : ["pi", ...basePiArgs];
 
       const job = await selected.runtime.startJob(owner, instanceId, {
         argv: cmd,
@@ -249,6 +308,7 @@ export class PiJudgeRunner implements PiJudgePort {
         isolation: "container-readonly",
         containerIsolation: selected.isolation,
         runtimeBackend: selected.backend,
+        resolvedPiSource,
         exitCode: status.exitCode ?? (status.state === "exited" ? 0 : 1),
         providerFailed: decoded.providerFailed || status.state === "failed" || status.state === "lost",
         finalMessage: decoded.finalMessage,
