@@ -19,6 +19,8 @@ export class TestGradingDriver {
     const known = await tests.context(id);
     if (!known.ok) return known;
     const {grading,plan,grader,sandbox,environment,materials} = known.value;
+    if ("builtin" in grader) return fail("unsupported", "builtin-pi-judge runs through PiJudgeService");
+    if (!environment) return fail("conflict", "devcontainer evaluator requires a frozen environment");
     if (!sandbox) {
       if (isGradingTerminal(grading)) return succeed({state:"terminal",providerStopped:true});
       if (!live) return succeed({state:"awaiting-resume",providerStopped:true});

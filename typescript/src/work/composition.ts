@@ -101,6 +101,7 @@ export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedT
     workers,
     router: runtimeRouter,
     providers: commandLineProviders,
+    archive,
     ledgerId,
     now: shared.clock.now,
     newId: newUUIDv7,

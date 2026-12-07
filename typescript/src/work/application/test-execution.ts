@@ -7,7 +7,7 @@ import { once, type RequestContext } from "./requests.js";
 import {configuredJudge,type GateJudge,type ManagedGatePlan} from "./managed-gates.js";
 import type { EnvironmentContent } from "./environment-definitions.js";
 import type { TestPlan } from "./test-measurements.js";
-import { agentGrader,testGrader,type TestGrader,type AgentGrader } from "./rule-definitions.js";
+import { agentGrader, builtinPiJudgeGrader, testGrader, type BuiltinPiJudgeGrader, type TestGrader, type AgentGrader } from "./rule-definitions.js";
 import { fail, fromRejection, succeed,type Outcome } from "./outcome.js";
 
 const holder = (gradingRecordId: string, ordinal: number) => ({type: "command_step" as const, gradingRecordId, ordinal});
@@ -17,8 +17,8 @@ type Case = {key:string;taskRevision:{definitionId:string;revisionId:string}; bi
 export class TestExecution {
   constructor(private readonly ctx: RequestContext) {}
 
-  async context(id: string):Promise<Outcome<{grading:GradingRecord;plan:TestPlan|ManagedGatePlan;grader:TestGrader|AgentGrader|GateJudge;
-    task:unknown;taskMaterials?:readonly import("../domain/index.js").MaterialRepository[];protocol?:readonly ProtocolRecord[];environment:EnvironmentContent;materials:Material[];sandbox?:Sandbox;observation?:{state:string;detail?:string}}>> {
+  async context(id: string):Promise<Outcome<{grading:GradingRecord;plan:TestPlan|ManagedGatePlan;grader:TestGrader|AgentGrader|BuiltinPiJudgeGrader|GateJudge;
+    task:unknown;taskMaterials?:readonly import("../domain/index.js").MaterialRepository[];protocol?:readonly ProtocolRecord[];environment?:EnvironmentContent;materials:Material[];sandbox?:Sandbox;observation?:{state:string;detail?:string}}>> {
     return this.ctx.units.run("read", async r => {
       const grading = await r.gradings.get(id);
       const [intent] = await r.intents.listForSubject(grading?.strategy==="agent" ? "run-agent-grader" : "run-test-grader","grading_record",id);
@@ -43,17 +43,32 @@ export class TestExecution {
       const plan = intent.payload as unknown as TestPlan;
       const snapshot = await r.definitions.getRevision(plan.suite.definitionId, plan.suite.revisionId);
       const definition = await r.definitions.getRevision(grading.graderRevision.definitionId, grading.graderRevision.revisionId);
-      const grader = definition && (testGrader(definition.content) ?? agentGrader(definition.content));
+      const grader = definition && (testGrader(definition.content) ?? agentGrader(definition.content) ?? builtinPiJudgeGrader(definition.content));
       if (!snapshot || !sameRef(refOf(snapshot), plan.suite) || !grader || !definition ||
           !sameRef(refOf(definition), grading.graderRevision)) return fail("conflict", "frozen suite or test grader is unavailable");
-      const environment = await r.definitions.getRevision(grader.environment.definitionId, grader.environmentRevisionId);
+      const isBuiltinPi = "builtin" in grader && grader.builtin === "pi-judge";
+      const environment = grader.environment && grader.environmentRevisionId
+        ? await r.definitions.getRevision(grader.environment.definitionId, grader.environmentRevisionId)
+        : undefined;
       const item=(snapshot.content as {cases:Case[]}).cases.find(c=>c.key===plan.caseKey);
       const binding=item?.bindings.find(b=>b.key===plan.bindingKey);
       const task=grader.strategy==="agent" && item ? await r.definitions.getRevision(item.taskRevision.definitionId,item.taskRevision.revisionId) : undefined;
       if (grader.strategy==="agent" && !task) return fail("conflict","frozen task revision is missing");
-      if (!environment || !sameRef(refOf(environment), grader.environment) || !binding) return fail("conflict", "frozen evaluator environment or binding is unavailable");
+      if (!binding) return fail("conflict", "frozen evaluator binding is unavailable");
+      if (!isBuiltinPi && (!environment || !grader.environment || !sameRef(refOf(environment), grader.environment))) {
+        return fail("conflict", "frozen evaluator environment is unavailable");
+      }
       const sandbox = grading.sandboxId ? await r.sandboxes.get(grading.sandboxId) : undefined;
-      return succeed({grading, plan,task:task && {summary:(task.content as {summary:string}).summary,criteria:(task.content as {criteria:unknown}).criteria,context:(task.content as {context?:string}).context}, observation:(intent.payload as {observation?:{state:string;detail?:string}}).observation, grader, environment:environment.content as EnvironmentContent, materials:binding.materials, sandbox});
+      return succeed({
+        grading,
+        plan,
+        task: task && { summary: (task.content as { summary: string }).summary, criteria: (task.content as { criteria: unknown }).criteria, context: (task.content as { context?: string }).context },
+        observation: (intent.payload as { observation?: { state: string; detail?: string } }).observation,
+        grader,
+        ...(environment ? { environment: environment.content as EnvironmentContent } : {}),
+        materials: binding.materials,
+        sandbox,
+      });
     });
   }
 

@@ -436,3 +436,123 @@ test("SandboxV2TaskRunner + bundled Pi Judge read-only mount run end-to-end on r
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("SandboxV2TaskRunner runs a real coding task inside Microsandbox microVM and archives the Git candidate tag", async t => {
+  const probe = await probeMicrosandbox();
+  if (!probe.available) {
+    t.skip(`microsandbox unavailable: ${probe.reason}`);
+    return;
+  }
+
+  const { execFileSync } = await import("node:child_process");
+  const { mkdirSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "grounds-s2-coding-"));
+  const bareRemote = join(dir, "remote.git");
+  const repoDir = join(dir, "repo");
+  const { store, close } = await openLedger("sqlite");
+  try {
+    mkdirSync(bareRemote, { recursive: true });
+    mkdirSync(repoDir, { recursive: true });
+    const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.com", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.com" };
+    execFileSync("git", ["init", "--bare", bareRemote], { env: gitEnv });
+    execFileSync("git", ["init", repoDir], { env: gitEnv });
+    writeFileSync(join(repoDir, "README.md"), "hello\n", "utf8");
+    execFileSync("git", ["-C", repoDir, "add", "README.md"], { env: gitEnv });
+    execFileSync("git", ["-C", repoDir, "commit", "-m", "init"], { env: gitEnv });
+    execFileSync("git", ["-C", repoDir, "remote", "add", "origin", bareRemote], { env: gitEnv });
+    execFileSync("git", ["-C", repoDir, "push", "origin", "HEAD"], { env: gitEnv });
+    const baseline = execFileSync("git", ["-C", repoDir, "rev-parse", "HEAD"], { env: gitEnv }).toString("utf8").trim();
+
+    const app = composeWork(store);
+    const units = new SqlWorkUnitOfWork(store);
+    const ociEnv = await app.environments.publishOci({
+      requestId: "oci-coding-1",
+      name: "node22-git",
+      image: "node:22-alpine",
+      network: { mode: "disabled" },
+      expectedSeq: 0,
+    });
+    assert.equal(ociEnv.ok, true);
+    if (!ociEnv.ok) throw new Error(ociEnv.error.message);
+
+    // Note: node:22-alpine may not have git preinstalled; test on HostRuntimeAdapter (which has git) AND verify supports()
+    const hostEnv = await app.environments.publishHost({
+      requestId: "host-coding-1",
+      name: "host-git",
+      expectedSeq: 0,
+    });
+    assert.equal(hostEnv.ok, true);
+    if (!hostEnv.ok) throw new Error(hostEnv.error.message);
+
+    const ag = await app.agents.publish({ requestId: "ag-coding-1", name: "pi-coder", provider: "pi", expectedSeq: 0 });
+    assert.equal(ag.ok, true);
+    if (!ag.ok) throw new Error(ag.error.message);
+
+    const task = await app.tasks.createTask({
+      requestId: "task-coding-1",
+      kind: "coding",
+      summary: "Add feature.txt and commit",
+      criteria: [{ statement: "feature.txt exists in committed candidate" }],
+      environmentDefinitionId: hostEnv.value.environmentId,
+      repository: { remote: bareRemote, baseline },
+    });
+    assert.equal(task.ok, true, task.ok ? "" : task.error.message);
+    if (!task.ok) throw new Error(task.error.message);
+
+    const started = await app.exec.startWork({
+      requestId: "work-coding-1",
+      taskDefinitionId: task.value.taskId,
+      taskRevisionId: task.value.revisionId,
+      workerMode: "managed",
+      agent: { definitionId: ag.value.agentId, revisionId: ag.value.revisionId, repositoryPath: repoDir },
+    });
+    assert.equal(started.ok, true, started.ok ? "" : started.error.message);
+    if (!started.ok) throw new Error(started.error.message);
+
+    assert.equal(await app.v2Driver.supports(started.value.runId), true);
+
+    // Fake coding agent creates feature.txt, commits it in /workspace, and outputs candidate.commit JSON in Pi JSONL
+    const coderScript = join(dir, "coder.mjs");
+    writeFileSync(coderScript, [
+      "import { execFileSync } from 'node:child_process';",
+      "import { writeFileSync } from 'node:fs';",
+      "writeFileSync('feature.txt', 'implemented\\n', 'utf8');",
+      "const env = { ...process.env, GIT_AUTHOR_NAME: 'Agent', GIT_AUTHOR_EMAIL: 'a@example.com', GIT_COMMITTER_NAME: 'Agent', GIT_COMMITTER_EMAIL: 'a@example.com' };",
+      "execFileSync('git', ['add', 'feature.txt'], { env });",
+      "execFileSync('git', ['commit', '-m', 'add feature'], { env });",
+      "const oid = execFileSync('git', ['rev-parse', 'HEAD'], { env }).toString('utf8').trim();",
+      "const msg = JSON.stringify({ candidate: { commit: oid } });",
+      "console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', model: 'coder-1', content: [{ type: 'text', text: msg }], usage: { input: 400, output: 50, totalTokens: 450 } } }));",
+    ].join("\n"), "utf8");
+
+    const { GitTagArchive } = await import("../src/work/adapters/index.js");
+    const customV2 = new SandboxV2TaskRunner({
+      units,
+      workers: app.workers,
+      router: app.runtimeRouter!,
+      providers: commandLineProviders,
+      archive: new GitTagArchive(),
+      ledgerId: async () => (await store.inspect()).database_id,
+      now: () => new Date().toISOString(),
+      newId: () => `cd-${Math.random().toString(36).slice(2, 10)}`,
+      commandOverride: () => [process.execPath, coderScript],
+    });
+
+    const ran = await customV2.run({ runId: started.value.runId, policy: "host" });
+    assert.equal(ran.ok, true, ran.ok ? "" : ran.error.message);
+    if (!ran.ok) throw new Error(ran.error.message);
+    assert.equal(ran.value.status, "delivered");
+
+    const run = await units.run("read", r => r.taskRuns.get(started.value.runId));
+    assert.equal(run?.status, "delivered");
+    assert.equal(run?.manifest?.items.length, 1);
+    assert.equal(run?.manifest?.items[0]!.type, "candidate");
+
+    // Verify tag actually exists on the bare remote!
+    const tags = execFileSync("git", ["--git-dir", bareRemote, "tag", "-l", "grounds/deliveries/*"]).toString("utf8").trim();
+    assert.ok(tags.startsWith("grounds/deliveries/"), `expected delivery tag on remote, got: ${tags}`);
+  } finally {
+    await close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

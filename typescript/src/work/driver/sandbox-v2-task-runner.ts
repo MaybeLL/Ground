@@ -2,10 +2,12 @@
 // Drives `grounds.oci/v1` (Microsandbox microVM preferred / Docker v2 fallback)
 // and `grounds.host/v1` (opt-in host execution) runs end-to-end without touching
 // legacy DevcontainerRuntime.
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir, platform, tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import {
   aggregateUsageEvents,
   attachSandbox,
@@ -25,6 +27,7 @@ import type {
   AgentProvider,
   BlobSource,
   CapturedTrace,
+  CodeArchivePort,
   MountSpec,
   ProviderName,
   ResolvedSecret,
@@ -35,11 +38,14 @@ import { fail, fromRejection, succeed, type Outcome } from "../application/outco
 import type { RuntimeRouter } from "../application/runtime-router.js";
 import { blobChunkBytes } from "../ports/index.js";
 
+const execFileAsync = promisify(execFile);
+
 export interface SandboxV2TaskRunnerDeps {
   readonly units: WorkUnitOfWork;
   readonly workers: ManagedWorkers;
   readonly router: RuntimeRouter;
   readonly providers: Record<ProviderName, AgentProvider>;
+  readonly archive?: CodeArchivePort;
   readonly ledgerId: () => Promise<string>;
   readonly now: () => string;
   readonly newId: () => string;
@@ -187,8 +193,48 @@ function decodeProviderOutput(provider: AgentProvider, rawStdout: Buffer): {
   return { finalMessage, providerFailed, trace };
 }
 
+function declaredCommitFromMessage(text: string): string | undefined {
+  try {
+    const trimmed = text.trim();
+    const fence = /^```(?:json)?\s*\n([\s\S]*?)\n```$/i.exec(trimmed);
+    const parsed = JSON.parse(fence ? fence[1]!.trim() : trimmed) as { candidate?: { commit?: unknown } };
+    const oid = parsed?.candidate?.commit;
+    return typeof oid === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid) ? oid : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function prepareCodingClone(repositoryPath: string, baseline: string, targetDir: string): Promise<void> {
+  const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" };
+  await execFileAsync("git", ["clone", "--no-hardlinks", "--quiet", repositoryPath, targetDir], { env: gitEnv });
+  await execFileAsync("git", ["-C", targetDir, "checkout", "--quiet", baseline], { env: gitEnv });
+}
+
+async function verifyCodingCommit(workspaceDir: string, baseline: string, commit: string): Promise<boolean> {
+  const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" };
+  try {
+    const { stdout } = await execFileAsync("git", ["-C", workspaceDir, "rev-parse", "--verify", `${commit}^{commit}`], { env: gitEnv });
+    if (stdout.trim() !== commit) return false;
+    await execFileAsync("git", ["-C", workspaceDir, "merge-base", "--is-ancestor", baseline, commit], { env: gitEnv });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class SandboxV2TaskRunner {
   constructor(private readonly deps: SandboxV2TaskRunnerDeps) {}
+
+  /** True when the run's resolved environment uses `grounds.oci/v1` or `grounds.host/v1` (handled by SandboxRuntimeV2). */
+  async supports(runId: string): Promise<boolean> {
+    const ctx = await this.deps.workers.context(runId);
+    if (!ctx.ok || !ctx.value.run.environment) return false;
+    const rev = ctx.value.run.environment.revision;
+    const envRev = await this.deps.units.run("read", r => r.definitions.getRevision(rev.definitionId, rev.revisionId));
+    const parsed = parseEnvironmentContent(envRev?.content);
+    return parsed.ok && (parsed.value.format === "grounds.oci/v1" || parsed.value.format === "grounds.host/v1");
+  }
 
   async run(input: {
     readonly runId: string;
@@ -247,6 +293,24 @@ export class SandboxV2TaskRunner {
     const descriptor = await selected.runtime.describe();
     const ownsTempWorkspace = !input.workspaceHostDir;
     const workspaceDir = input.workspaceHostDir ?? mkdtempSync(join(stagingRoot(), "run-"));
+
+    // For coding tasks, clone a self-contained Git checkout at the frozen baseline
+    // so `/workspace/.git` works identically inside microVMs, Docker containers, and host.
+    if (ctx.task.kind === "coding" && ownsTempWorkspace) {
+      const baseline = ctx.job.baseline ?? ctx.baseline;
+      if (!baseline || !ctx.job.repositoryPath) {
+        rmSync(workspaceDir, { recursive: true, force: true });
+        return fail("conflict", "managed coding run is missing repositoryPath or baseline commit");
+      }
+      // Remove empty temp dir so git clone can populate it cleanly
+      rmSync(workspaceDir, { recursive: true, force: true });
+      try {
+        await prepareCodingClone(ctx.job.repositoryPath, baseline, workspaceDir);
+      } catch (err) {
+        rmSync(workspaceDir, { recursive: true, force: true });
+        return fail("unavailable", `failed to prepare coding workspace clone: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
 
     // 1. Provision Sandbox aggregate + start runtime instance
     let sandboxId = ctx.sandbox?.id;
@@ -367,9 +431,10 @@ export class SandboxV2TaskRunner {
       const exitCode = obs.exitCode ?? (obs.state === "exited" ? 0 : 1);
       const outcome: "succeeded" | "failed" = exitCode === 0 && !decoded.providerFailed && obs.state === "exited" ? "succeeded" : "failed";
 
-      // 4. Freeze output, metrics, and artifacts
+      // 4. Freeze output, metrics, and artifacts / Git candidate commit
       const finalSlot = finalMessageSlot(ctx.task.kind, ctx.task.outputs ?? []);
       let rejected = false;
+      let commit: string | undefined;
       let artifactEntries: { slot: string; files: { path: string; source: BlobSource }[] }[] = [];
 
       if (finalSlot) {
@@ -381,11 +446,16 @@ export class SandboxV2TaskRunner {
             files: [{ path: "answer.md", source: bytesBlobSource(Buffer.from(decoded.finalMessage, "utf8")) }],
           }];
         }
-      } else if (ctx.task.outputs?.length) {
-        const decl = parseManagedDeclaration(decoded.finalMessage, ctx.task.kind, ctx.task.outputs);
-        if (!decl) {
+      } else {
+        const decl = parseManagedDeclaration(decoded.finalMessage, ctx.task.kind, ctx.task.outputs ?? []);
+        commit = decl?.commit ?? (!ctx.task.outputs?.length && ctx.task.kind === "coding" ? declaredCommitFromMessage(decoded.finalMessage) : undefined);
+        if (ctx.task.kind === "coding" && !commit) {
           rejected = true;
-        } else {
+        }
+        if (ctx.task.outputs?.length && !decl) {
+          rejected = true;
+        }
+        if (!rejected && decl?.artifacts.length) {
           try {
             for (const entry of decl.artifacts) {
               const guestPaths = entry.files.map(f => `/workspace/${f.source}`);
@@ -414,13 +484,45 @@ export class SandboxV2TaskRunner {
         outSource,
         errSource,
         outcome,
-        undefined,
+        commit,
         rejected,
         artifactEntries,
       );
       if (!frozen.ok) return frozen;
 
-      const finished = await this.deps.workers.finish(ctx.run.id, job.jobId, undefined, rejected);
+      // 5. Publish verified coding candidate commit to GitTagArchive (after freezing output/trace)
+      let candidate: { id: string; receipt: string } | undefined;
+      if (ctx.task.kind === "coding" && commit && !rejected) {
+        const baseline = ctx.job.baseline ?? ctx.baseline;
+        const remote = ctx.job.remote;
+        if (!baseline || !remote || !this.deps.archive) {
+          rejected = true;
+        } else {
+          const validCommit = await verifyCodingCommit(workspaceDir, baseline, commit);
+          if (!validCommit) {
+            rejected = true;
+          } else {
+            const deliveryId = this.deps.newId();
+            const archived = await this.deps.archive.archive({
+              repositoryPath: workspaceDir,
+              remote,
+              deliveryId,
+              commit,
+            });
+            if (archived.status === "confirmed") {
+              candidate = { id: deliveryId, receipt: archived.receipt };
+            } else if (archived.status === "unavailable") {
+              const blocked = await this.deps.workers.archiveUnavailable(ctx.run.id, archived.reason);
+              if (!blocked.ok) return blocked;
+              return fail("unavailable", archived.reason);
+            } else {
+              rejected = true;
+            }
+          }
+        }
+      }
+
+      const finished = await this.deps.workers.finish(ctx.run.id, job.jobId, candidate, rejected);
       if (!finished.ok) return finished;
 
       return succeed({
