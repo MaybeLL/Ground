@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { BatchDimensionSummary, ComparedBatchSummary } from "../api/types";
+import { useI18n } from "../i18n";
 import { categoryColor, formatCostUsd, formatDurationMs, formatTokens, shortId } from "../utils/format";
 
 export function dimensionKey(dim: Pick<BatchDimensionSummary, "requirement" | "grader">): string {
@@ -16,37 +17,40 @@ interface QualityChartProps {
 }
 
 export function QualityStackedBarChart({ batches, selectedDimKey, baselineBatchId }: QualityChartProps) {
+  const { t } = useI18n();
   const [hovered, setHovered] = useState<{ batchId: string; label: string; detail: string } | null>(null);
 
   const dims: { batch: ComparedBatchSummary; dim: BatchDimensionSummary | undefined }[] = batches.map(batch => ({
     batch,
-    dim: batch.dimensions.find(d => dimensionKey(d) === selectedDimKey)
-      ?? batch.dimensions.find(d => d.requirement === selectedDimKey.split("::")[0]),
+    dim:
+      batch.dimensions.find(d => dimensionKey(d) === selectedDimKey) ??
+      batch.dimensions.find(d => d.requirement === selectedDimKey.split("::")[0]),
   }));
 
   const sampleDim = dims.find(d => d.dim)?.dim;
   const displayReq = sampleDim?.requirement ?? selectedDimKey.split("::")[0] ?? "";
   if (!sampleDim) {
     return (
-      <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-6 text-center text-xs text-slate-400">
-        No grading summary recorded yet for requirement <span className="font-mono text-slate-200">{displayReq}</span>.
+      <div className="rounded-xl g-subtle border p-6 text-center text-xs g-text-muted">
+        No grading summary recorded yet for requirement <span className="font-mono g-text">{displayReq}</span>.
       </div>
     );
   }
 
-  // Numeric scale fallback: clean horizontal bar comparison of numericMean
   if (sampleDim.scale.form === "numeric") {
     const { min, max } = sampleDim.scale;
     const span = Math.max(1e-9, max - min);
     return (
       <div className="space-y-4">
-        <div className="flex items-center justify-between text-xs text-slate-400">
+        <div className="flex items-center justify-between text-xs g-text-muted">
           <span>
             Numeric scale [{min} .. {max}]
           </span>
-          <span>Requirement: <span className="font-mono text-slate-200">{displayReq}</span></span>
+          <span>
+            Requirement: <span className="font-mono g-text">{displayReq}</span>
+          </span>
         </div>
-        <div className="space-y-3">
+        <div className="space-y-3.5">
           {dims.map(({ batch, dim }) => {
             const mean = dim?.numericMean ?? null;
             const pct = mean !== null ? Math.max(0, Math.min(100, ((mean - min) / span) * 100)) : 0;
@@ -55,25 +59,32 @@ export function QualityStackedBarChart({ batches, selectedDimKey, baselineBatchI
               <div key={batch.batchId} className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-semibold text-slate-100 truncate">{batch.experimentName}</span>
+                    <span className="font-semibold g-text truncate">{batch.experimentName}</span>
                     {isBase && (
-                      <span className="rounded bg-slate-800 border border-slate-700 px-1.5 py-0.2 text-[10px] font-mono text-slate-300">
+                      <span className="rounded-full bg-[var(--accent-soft)] border border-[var(--accent-border)] px-2 py-0.2 text-[10px] font-mono font-semibold text-[var(--accent-text)]">
                         BASE
                       </span>
                     )}
-                    <span className="font-mono text-[11px] text-slate-500">{shortId(batch.batchId, 8)}</span>
+                    <span className="font-mono text-[11px] g-text-faint">{shortId(batch.batchId, 8)}</span>
                   </div>
-                  <div className="font-mono text-slate-200 shrink-0">
+                  <div className="font-mono g-text shrink-0">
                     {mean !== null ? mean.toFixed(2) : "—"}
-                    <span className="text-slate-500 ml-2">
+                    <span className="g-text-muted ml-2">
                       ({dim?.valid ?? 0}/{dim?.planned ?? 0} valid)
                     </span>
                   </div>
                 </div>
                 <svg viewBox="0 0 600 22" className="w-full h-5 overflow-visible">
-                  <rect x={0} y={2} width={600} height={18} rx={5} fill="#0f172a" stroke="#1e293b" />
+                  <rect x={0} y={2} width={600} height={18} rx={6} fill="var(--chart-track)" />
                   {mean !== null && (
-                    <rect x={0} y={2} width={(pct / 100) * 600} height={18} rx={5} fill={isBase ? "#6366f1" : "#06b6d4"} />
+                    <rect
+                      x={0}
+                      y={2}
+                      width={(pct / 100) * 600}
+                      height={18}
+                      rx={6}
+                      fill={isBase ? "#4f46e5" : "#0891b2"}
+                    />
                   )}
                 </svg>
               </div>
@@ -84,40 +95,37 @@ export function QualityStackedBarChart({ batches, selectedDimKey, baselineBatchI
     );
   }
 
-  // Category scale: true 100% stacked bar chart
   const categories = sampleDim.scale.form === "category" ? sampleDim.scale.categories : [];
 
   return (
     <div className="space-y-4">
-      {/* Legend */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3.5">
           {categories.map((cat, idx) => {
             const col = categoryColor(cat, idx);
             return (
-              <span key={cat} className="inline-flex items-center gap-1.5 text-xs text-slate-300">
+              <span key={cat} className="inline-flex items-center gap-1.5 text-xs g-text-secondary font-medium">
                 <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: col.fill }} />
                 {cat}
               </span>
             );
           })}
-          <span className="inline-flex items-center gap-1.5 text-xs text-slate-400">
-            <span className="h-2.5 w-2.5 rounded-sm bg-violet-500/80" />
-            Indeterminate
+          <span className="inline-flex items-center gap-1.5 text-xs g-text-muted">
+            <span className="h-2.5 w-2.5 rounded-sm bg-violet-500" />
+            {t("badge.indeterminate")}
           </span>
-          <span className="inline-flex items-center gap-1.5 text-xs text-slate-400">
-            <span className="h-2.5 w-2.5 rounded-sm bg-slate-700" />
-            Missing / Error
+          <span className="inline-flex items-center gap-1.5 text-xs g-text-muted">
+            <span className="h-2.5 w-2.5 rounded-sm bg-slate-400 dark:bg-slate-600" />
+            {t("chart.missingError")}
           </span>
         </div>
         {hovered && (
-          <div className="text-xs font-mono text-indigo-300 bg-indigo-500/10 border border-indigo-500/30 rounded px-2 py-0.5">
+          <div className="text-xs font-mono text-[var(--accent-text)] bg-[var(--accent-soft)] border border-[var(--accent-border)] rounded-lg px-2.5 py-1">
             {hovered.label}: {hovered.detail}
           </div>
         )}
       </div>
 
-      {/* Stacked Bars */}
       <div className="space-y-4">
         {dims.map(({ batch, dim }) => {
           const isBase = batch.batchId === baselineBatchId;
@@ -153,7 +161,7 @@ export function QualityStackedBarChart({ batches, selectedDimKey, baselineBatchI
               count: missing,
               pctOfPlanned: (missing / totalPlanned) * 100,
               rateOfValid: null,
-              fill: "#334155",
+              fill: "#94a3b8",
             });
           }
 
@@ -164,33 +172,33 @@ export function QualityStackedBarChart({ batches, selectedDimKey, baselineBatchI
             <div key={batch.batchId} className="space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="font-semibold text-slate-100 truncate">{batch.experimentName}</span>
+                  <span className="font-semibold g-text truncate">{batch.experimentName}</span>
                   {isBase && (
-                    <span className="rounded bg-indigo-500/20 border border-indigo-400/35 px-1.5 py-0.2 text-[10px] font-mono text-indigo-200">
+                    <span className="rounded-full bg-[var(--accent-soft)] border border-[var(--accent-border)] px-2 py-0.2 text-[10px] font-mono font-semibold text-[var(--accent-text)]">
                       BASELINE
                     </span>
                   )}
-                  <span className="font-mono text-[11px] text-slate-500">{shortId(batch.batchId, 8)}</span>
+                  <span className="font-mono text-[11px] g-text-faint">{shortId(batch.batchId, 8)}</span>
                 </div>
-                <div className="flex items-center gap-3 font-mono text-[11px] text-slate-300">
+                <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
                   {categories.map((cat, idx) => {
                     const count = dim?.categories[cat] ?? 0;
                     const rate = dim?.categoryRates[cat] ?? 0;
                     const col = categoryColor(cat, idx);
                     return (
-                      <span key={cat} className={col.text}>
+                      <span key={cat} className={`font-semibold ${col.text}`}>
                         {cat} {rate.toFixed(0)}% ({count})
                       </span>
                     );
                   })}
-                  <span className="text-slate-500">
+                  <span className="g-text-muted">
                     valid {valid}/{dim?.planned ?? 0}
                   </span>
                 </div>
               </div>
 
-              <svg viewBox={`0 0 ${barWidth} 28`} className="w-full h-7 rounded-md overflow-hidden">
-                <rect x={0} y={0} width={barWidth} height={28} fill="#0f172a" />
+              <svg viewBox={`0 0 ${barWidth} 30`} className="w-full h-7 rounded-lg overflow-hidden">
+                <rect x={0} y={0} width={barWidth} height={30} fill="var(--chart-track)" />
                 {segments.map(seg => {
                   const w = (seg.pctOfPlanned / 100) * barWidth;
                   const x = offsetX;
@@ -207,13 +215,13 @@ export function QualityStackedBarChart({ batches, selectedDimKey, baselineBatchI
                       onMouseLeave={() => setHovered(null)}
                       className="cursor-pointer transition-opacity hover:opacity-85"
                     >
-                      <rect x={x} y={0} width={Math.max(0, w - 1)} height={28} fill={seg.fill} />
+                      <rect x={x} y={0} width={Math.max(0, w - 1)} height={30} fill={seg.fill} />
                       {w >= 46 && (
                         <text
                           x={x + w / 2}
-                          y={18}
+                          y={19}
                           textAnchor="middle"
-                          fill="#020617"
+                          fill="#ffffff"
                           fontSize="11"
                           fontWeight="700"
                           fontFamily="ui-monospace, SFMono-Regular, monospace"
@@ -227,7 +235,7 @@ export function QualityStackedBarChart({ batches, selectedDimKey, baselineBatchI
               </svg>
 
               {((dim?.errors ?? 0) > 0 || (dim?.executionErrors ?? 0) > 0) && (
-                <div className="flex items-center gap-3 text-[11px] text-rose-300/90 font-mono">
+                <div className="flex items-center gap-3 text-[11px] text-rose-600 dark:text-rose-300 font-mono">
                   {(dim?.executionErrors ?? 0) > 0 && <span>Execution infra errors: {dim?.executionErrors}</span>}
                   {(dim?.errors ?? 0) > 0 && <span>Grader faults: {dim?.errors}</span>}
                 </div>
@@ -252,29 +260,27 @@ export function DurationComparisonChart({
   baselineBatchId: string;
   mode: "worker" | "judge";
 }) {
+  const { t } = useI18n();
   const rows = batches.map(b => ({
     batch: b,
     stats: mode === "worker" ? b.durationMs : b.judgeDurationMs,
   }));
 
-  const maxVal = Math.max(
-    1,
-    ...rows.flatMap(r => [r.stats.mean ?? 0, r.stats.p50 ?? 0, r.stats.p95 ?? 0]),
-  );
+  const maxVal = Math.max(1, ...rows.flatMap(r => [r.stats.mean ?? 0, r.stats.p50 ?? 0, r.stats.p95 ?? 0]));
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-4 text-[11px] text-slate-400">
+      <div className="flex items-center gap-4 text-[11px] g-text-muted">
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-2 w-2 rounded-full bg-cyan-400" />
+          <span className="h-2 w-2 rounded-full bg-cyan-500" />
           P50
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-2 w-2 rounded-full bg-indigo-400" />
+          <span className="h-2 w-2 rounded-full bg-indigo-500" />
           Mean
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-2 w-2 rounded-full bg-amber-400" />
+          <span className="h-2 w-2 rounded-full bg-amber-500" />
           P95
         </span>
       </div>
@@ -289,48 +295,48 @@ export function DurationComparisonChart({
             <div key={batch.batchId} className="space-y-1">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="font-medium text-slate-200 truncate">{batch.experimentName}</span>
+                  <span className="font-medium g-text truncate">{batch.experimentName}</span>
                   {isBase && (
-                    <span className="rounded bg-slate-800 px-1 py-0.2 text-[10px] font-mono text-slate-400">BASE</span>
+                    <span className="rounded-full g-subtle border px-1.5 py-0.2 text-[10px] font-mono g-text-muted">
+                      BASE
+                    </span>
                   )}
                 </div>
-                <span className="font-mono text-[11px] text-slate-400 shrink-0">
-                  {stats.reported}/{stats.totalRuns} reported
+                <span className="font-mono text-[11px] g-text-muted shrink-0">
+                  {t("chart.reported", { reported: stats.reported, total: stats.totalRuns })}
                 </span>
               </div>
 
               {hasAny ? (
                 <>
                   <svg viewBox={`0 0 ${barW + 16} 24`} className="w-full h-6 overflow-visible">
-                    <line x1={0} y1={12} x2={barW} y2={12} stroke="#1e293b" strokeWidth={4} strokeLinecap="round" />
-                    {/* Span from P50 to P95 */}
+                    <line x1={0} y1={12} x2={barW} y2={12} stroke="var(--chart-track)" strokeWidth={5} strokeLinecap="round" />
                     {stats.p50 !== null && stats.p95 !== null && (
                       <line
                         x1={xOf(stats.p50)}
                         y1={12}
                         x2={xOf(stats.p95)}
                         y2={12}
-                        stroke="#475569"
-                        strokeWidth={4}
+                        stroke="var(--chart-line)"
+                        strokeWidth={5}
                         strokeLinecap="round"
                       />
                     )}
-                    {/* Mean bar */}
                     {stats.mean !== null && (
-                      <rect x={0} y={9} width={Math.max(3, xOf(stats.mean))} height={6} rx={3} fill="#6366f1" opacity={0.65} />
+                      <rect x={0} y={9} width={Math.max(4, xOf(stats.mean))} height={6} rx={3} fill="#6366f1" opacity={0.75} />
                     )}
-                    {stats.p50 !== null && <circle cx={Math.max(4, xOf(stats.p50))} cy={12} r={5} fill="#22d3ee" />}
-                    {stats.mean !== null && <circle cx={Math.max(4, xOf(stats.mean))} cy={12} r={4} fill="#818cf8" stroke="#0f172a" strokeWidth={1.5} />}
-                    {stats.p95 !== null && <circle cx={Math.max(4, xOf(stats.p95))} cy={12} r={5} fill="#fbbf24" />}
+                    {stats.p50 !== null && <circle cx={Math.max(5, xOf(stats.p50))} cy={12} r={5} fill="#06b6d4" />}
+                    {stats.mean !== null && <circle cx={Math.max(5, xOf(stats.mean))} cy={12} r={4} fill="#4f46e5" stroke="var(--bg-surface)" strokeWidth={1.5} />}
+                    {stats.p95 !== null && <circle cx={Math.max(5, xOf(stats.p95))} cy={12} r={5} fill="#f59e0b" />}
                   </svg>
-                  <div className="flex items-center gap-4 text-[11px] font-mono text-slate-300">
-                    <span>Mean: <strong className="text-indigo-300">{formatDurationMs(stats.mean)}</strong></span>
-                    <span>P50: <strong className="text-cyan-300">{formatDurationMs(stats.p50)}</strong></span>
-                    <span>P95: <strong className="text-amber-300">{formatDurationMs(stats.p95)}</strong></span>
+                  <div className="flex items-center gap-4 text-[11px] font-mono g-text-secondary">
+                    <span>Mean: <strong className="text-indigo-600 dark:text-indigo-300">{formatDurationMs(stats.mean)}</strong></span>
+                    <span>P50: <strong className="text-cyan-700 dark:text-cyan-300">{formatDurationMs(stats.p50)}</strong></span>
+                    <span>P95: <strong className="text-amber-700 dark:text-amber-300">{formatDurationMs(stats.p95)}</strong></span>
                   </div>
                 </>
               ) : (
-                <div className="text-[11px] font-mono text-slate-500 py-1">No duration telemetry reported</div>
+                <div className="text-[11px] font-mono g-text-faint py-1">{t("chart.noDuration")}</div>
               )}
             </div>
           );
@@ -352,30 +358,28 @@ export function TokenComparisonChart({
   baselineBatchId: string;
   mode: "worker" | "judge";
 }) {
+  const { t } = useI18n();
   const rows = batches.map(b => ({
     batch: b,
     stats: mode === "worker" ? b.tokens : b.judgeTokens,
   }));
 
-  const maxTok = Math.max(
-    1,
-    ...rows.flatMap(r => [r.stats.meanTotalTokens ?? 0, r.stats.medianTotalTokens ?? 0]),
-  );
+  const maxTok = Math.max(1, ...rows.flatMap(r => [r.stats.meanTotalTokens ?? 0, r.stats.medianTotalTokens ?? 0]));
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between text-[11px] text-slate-400">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] g-text-muted">
         <div className="flex items-center gap-4">
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-sm bg-emerald-400" />
-            Mean Total
+            <span className="h-2 w-2 rounded-sm bg-emerald-500" />
+            {t("chart.meanTotal")}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-sm bg-sky-400" />
-            Median
+            <span className="h-2 w-2 rounded-sm bg-sky-500" />
+            {t("chart.median")}
           </span>
         </div>
-        <span className="text-[10px] text-slate-500">Unreported runs excluded (never zero-filled)</span>
+        <span className="text-[10px] g-text-faint">{t("chart.unreportedExcluded")}</span>
       </div>
 
       <div className="space-y-3.5">
@@ -390,18 +394,20 @@ export function TokenComparisonChart({
             <div key={batch.batchId} className="space-y-1">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="font-medium text-slate-200 truncate">{batch.experimentName}</span>
+                  <span className="font-medium g-text truncate">{batch.experimentName}</span>
                   {isBase && (
-                    <span className="rounded bg-slate-800 px-1 py-0.2 text-[10px] font-mono text-slate-400">BASE</span>
+                    <span className="rounded-full g-subtle border px-1.5 py-0.2 text-[10px] font-mono g-text-muted">
+                      BASE
+                    </span>
                   )}
                 </div>
                 <span
-                  className={`rounded px-1.5 py-0.5 text-[10px] font-mono border ${
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-mono border ${
                     stats.reported === 0
-                      ? "bg-slate-900 text-slate-500 border-slate-800"
+                      ? "g-subtle g-text-faint"
                       : incomplete
-                        ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
-                        : "bg-emerald-500/10 text-emerald-300 border-emerald-500/25"
+                        ? "bg-amber-500/12 text-amber-800 dark:text-amber-300 border-amber-500/35"
+                        : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25"
                   }`}
                 >
                   {stats.coverageLabel}
@@ -411,27 +417,27 @@ export function TokenComparisonChart({
               {stats.meanTotalTokens !== null ? (
                 <>
                   <svg viewBox={`0 0 ${barW} 22`} className="w-full h-5">
-                    <rect x={0} y={1} width={barW} height={8} rx={3} fill="#0f172a" />
-                    <rect x={0} y={1} width={Math.max(4, meanW)} height={8} rx={3} fill="#34d399" />
-                    <rect x={0} y={12} width={barW} height={8} rx={3} fill="#0f172a" />
-                    <rect x={0} y={12} width={Math.max(4, medW)} height={8} rx={3} fill="#38bdf8" />
+                    <rect x={0} y={1} width={barW} height={8} rx={4} fill="var(--chart-track)" />
+                    <rect x={0} y={1} width={Math.max(4, meanW)} height={8} rx={4} fill="#10b981" />
+                    <rect x={0} y={12} width={barW} height={8} rx={4} fill="var(--chart-track)" />
+                    <rect x={0} y={12} width={Math.max(4, medW)} height={8} rx={4} fill="#0ea5e9" />
                   </svg>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono text-slate-300">
-                    <span>Mean: <strong className="text-emerald-300">{formatTokens(stats.meanTotalTokens)}</strong></span>
-                    <span>Median: <strong className="text-sky-300">{formatTokens(stats.medianTotalTokens)}</strong></span>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono g-text-secondary">
+                    <span>Mean: <strong className="text-emerald-700 dark:text-emerald-300">{formatTokens(stats.meanTotalTokens)}</strong></span>
+                    <span>Median: <strong className="text-sky-700 dark:text-sky-300">{formatTokens(stats.medianTotalTokens)}</strong></span>
                     {stats.meanInputTokens !== null && (
-                      <span className="text-slate-400">
+                      <span className="g-text-muted">
                         in {formatTokens(stats.meanInputTokens)} / out {formatTokens(stats.meanOutputTokens)}
                       </span>
                     )}
                     {stats.meanCostUsd !== null && (
-                      <span className="text-slate-400">avg {formatCostUsd(stats.meanCostUsd)}</span>
+                      <span className="g-text-muted">avg {formatCostUsd(stats.meanCostUsd)}</span>
                     )}
                   </div>
                 </>
               ) : (
-                <div className="text-[11px] font-mono text-slate-500 py-1">
-                  Token usage unavailable ({stats.coverageLabel})
+                <div className="text-[11px] font-mono g-text-faint py-1">
+                  {t("chart.tokenUnavailable", { label: stats.coverageLabel })}
                 </div>
               )}
             </div>

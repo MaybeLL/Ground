@@ -22,6 +22,7 @@ import type {
   SuiteRevisionResponse,
 } from "../api/types";
 import { GradeBadge, StatusBadge } from "../components/Badges";
+import { useI18n } from "../i18n";
 import { formatTimestamp, shortId } from "../utils/format";
 
 type SubTab = "batches" | "suites" | "experiments";
@@ -75,22 +76,20 @@ export function EvaluationsPage({
   onOpenCompare,
   onDataChanged,
 }: EvaluationsPageProps) {
+  const { t } = useI18n();
   const [subTab, setSubTab] = useState<SubTab>("batches");
   const [banner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
-  // Batch inspection drawer
   const [inspectedBatchId, setInspectedBatchId] = useState<string | null>(null);
   const [inspectedBatch, setInspectedBatch] = useState<BatchInspectResponse | null>(null);
   const [inspectLoading, setInspectLoading] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
-  // Suite revision inspector
   const suites = assets?.suites ?? [];
   const [selectedSuiteId, setSelectedSuiteId] = useState<string | null>(null);
   const [suiteDetail, setSuiteDetail] = useState<SuiteRevisionResponse | null>(null);
   const [suiteLoading, setSuiteLoading] = useState(false);
 
-  // Modals
   const [showImportModal, setShowImportModal] = useState(false);
   const [importContent, setImportContent] = useState("");
   const [importName, setImportName] = useState("");
@@ -108,9 +107,7 @@ export function EvaluationsPage({
   const [taskConcurrency, setTaskConcurrency] = useState(5);
 
   useEffect(() => {
-    if (!selectedSuiteId && suites.length > 0) {
-      setSelectedSuiteId(suites[0]!.id);
-    }
+    if (!selectedSuiteId && suites.length > 0) setSelectedSuiteId(suites[0]!.id);
   }, [suites, selectedSuiteId]);
 
   useEffect(() => {
@@ -158,9 +155,7 @@ export function EvaluationsPage({
       await fn();
       setBanner({ kind: "ok", text: successMsg });
       await onDataChanged();
-      if (inspectedBatchId) {
-        await loadBatchDetail(inspectedBatchId);
-      }
+      if (inspectedBatchId) await loadBatchDetail(inspectedBatchId);
     } catch (err) {
       setBanner({ kind: "err", text: err instanceof ApiClientError ? `${err.code}: ${err.message}` : String(err) });
     } finally {
@@ -255,28 +250,28 @@ export function EvaluationsPage({
 
   return (
     <div className="space-y-5">
-      {/* Top Action Header */}
+      {/* Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900/70 p-1">
+        <div className="inline-flex rounded-xl border g-divider g-subtle p-1">
           {(
             [
-              { id: "batches", label: "Experiment Batches", count: batches.length },
-              { id: "suites", label: "Evaluation Suites", count: suites.length },
-              { id: "experiments", label: "Experiment Plans", count: experiments.length },
+              { id: "batches", label: t("eval.tab.batches"), count: batches.length },
+              { id: "suites", label: t("eval.tab.suites"), count: suites.length },
+              { id: "experiments", label: t("eval.tab.plans"), count: experiments.length },
             ] as const
           ).map(tab => (
             <button
               key={tab.id}
               type="button"
               onClick={() => setSubTab(tab.id)}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors flex items-center gap-2 ${
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-medium transition-all flex items-center gap-2 ${
                 subTab === tab.id
-                  ? "bg-indigo-500/20 text-indigo-200 border border-indigo-500/35"
-                  : "text-slate-400 hover:text-slate-200 border border-transparent"
+                  ? "bg-[var(--bg-surface)] g-text shadow-xs border g-divider font-semibold"
+                  : "g-text-muted hover:text-[var(--text-primary)] border border-transparent"
               }`}
             >
               <span>{tab.label}</span>
-              <span className="rounded-full bg-slate-800 px-1.5 py-0.2 text-[10px] font-mono text-slate-300">
+              <span className="rounded-full g-subtle px-1.5 py-0.2 text-[10px] font-mono g-text-muted">
                 {tab.count}
               </span>
             </button>
@@ -287,10 +282,10 @@ export function EvaluationsPage({
           <button
             type="button"
             onClick={() => setShowImportModal(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 hover:bg-indigo-500/25 px-3 py-1.5 text-xs font-semibold text-indigo-200 transition-colors"
+            className="inline-flex items-center gap-1.5 rounded-lg g-btn-primary px-3.5 py-2 text-xs font-semibold shadow-xs"
           >
             <Upload className="h-3.5 w-3.5" />
-            Import Suite (YAML/JSON)
+            {t("eval.importSuite")}
           </button>
           <button
             type="button"
@@ -299,103 +294,105 @@ export function EvaluationsPage({
               if (!expAgentId && assets?.agents[0]) setExpAgentId(assets.agents[0].id);
               setShowDefineModal(true);
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors"
+            className="inline-flex items-center gap-1.5 rounded-lg g-btn-secondary px-3.5 py-2 text-xs font-medium"
           >
             <Plus className="h-3.5 w-3.5" />
-            Define Experiment
+            {t("eval.defineExp")}
           </button>
         </div>
       </div>
 
-      {/* Feedback Banner */}
       {banner && (
         <div
-          className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-xs ${
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
             banner.kind === "ok"
-              ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
-              : "border-rose-500/40 bg-rose-500/10 text-rose-200"
+              ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-200"
+              : "border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-200"
           }`}
         >
           <span>{banner.text}</span>
-          <button type="button" onClick={() => setBanner(null)} className="text-slate-400 hover:text-slate-200">
+          <button type="button" onClick={() => setBanner(null)} className="g-text-muted">
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
 
-      {/* Multi-Select Compare Floating Bar */}
       {selectedBatchIds.length > 0 && (
-        <div className="rounded-xl border border-indigo-500/40 bg-indigo-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="rounded-2xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <GitCompareArrows className="h-4 w-4 text-indigo-400" />
-            <span className="font-semibold text-indigo-100">
-              {selectedBatchIds.length} batch{selectedBatchIds.length === 1 ? "" : "es"} selected
+            <GitCompareArrows className="h-4 w-4 text-[var(--accent)]" />
+            <span className="font-semibold text-[var(--accent-text)]">
+              {t("eval.selectedBatches", { count: selectedBatchIds.length })}
             </span>
-            <span className="text-slate-400">
-              (first selected is <strong className="text-slate-200">Baseline</strong>):
-            </span>
+            <span className="g-text-muted">{t("eval.firstIsBase")}</span>
             {selectedBatchIds.map((id, idx) => {
               const b = batches.find(item => item.batchId === id);
               return (
                 <span
                   key={id}
-                  className="inline-flex items-center gap-1 rounded-md border border-indigo-400/30 bg-slate-900/90 px-2 py-0.5 font-mono text-[11px] text-slate-200"
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--bg-surface)] px-2.5 py-0.5 font-mono text-[11px] g-text"
                 >
-                  {idx === 0 && <span className="text-indigo-300 font-bold">BASE</span>}
+                  {idx === 0 && <span className="text-[var(--accent)] font-bold">BASE</span>}
                   {b?.experimentName ?? shortId(id, 8)}
                 </span>
               );
             })}
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClearBatchSelect}
-              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
-            >
-              Clear
+            <button type="button" onClick={onClearBatchSelect} className="rounded-lg g-btn-secondary px-3 py-1.5 text-xs font-medium">
+              {t("eval.clear")}
             </button>
             <button
               type="button"
               disabled={selectedBatchIds.length < 2}
               onClick={() => onOpenCompare(selectedBatchIds)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:bg-slate-800 disabled:text-slate-500 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-lg g-btn-primary disabled:opacity-40 px-3.5 py-1.5 text-xs font-semibold"
             >
               <GitCompareArrows className="h-3.5 w-3.5" />
-              Compare Selected ({selectedBatchIds.length})
+              {t("eval.compareSelected", { count: selectedBatchIds.length })}
             </button>
           </div>
         </div>
       )}
 
-      {/* ==================== TAB 1: BATCHES ==================== */}
+      {/* TAB 1: BATCHES */}
       {subTab === "batches" && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
           <div className={inspectedBatchId ? "xl:col-span-7" : "xl:col-span-12"}>
             {batches.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/30 p-10 text-center space-y-3">
-                <FlaskConical className="h-8 w-8 text-slate-600 mx-auto" />
-                <div className="text-sm font-medium text-slate-300">No experiment batches yet</div>
-                <p className="text-xs text-slate-500 max-w-md mx-auto">
-                  Import a YAML/JSON evaluation suite, define an experiment plan binding it to an agent revision, and launch a batch to compare results.
-                </p>
+              <div className="rounded-2xl g-card p-12 text-center space-y-3.5">
+                <div className="h-11 w-11 rounded-2xl g-subtle border flex items-center justify-center mx-auto">
+                  <FlaskConical className="h-5 w-5 g-text-muted" />
+                </div>
+                <div className="text-sm font-semibold g-text">{t("eval.emptyBatchesTitle")}</div>
+                <p className="text-xs g-text-secondary max-w-md mx-auto leading-relaxed">{t("eval.emptyBatchesDesc")}</p>
+                <div className="pt-1 flex items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowImportModal(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg g-btn-primary px-3.5 py-2 text-xs font-semibold"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    {t("eval.importFirst")}
+                  </button>
+                </div>
               </div>
             ) : (
-              <div className="rounded-xl border border-slate-800/90 bg-slate-900/40 overflow-hidden">
+              <div className="rounded-2xl g-card overflow-hidden">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400 bg-slate-900/80">
-                        <th className="py-2.5 pl-4 pr-2 w-10">Pick</th>
-                        <th className="py-2.5 px-3">Experiment / Batch</th>
-                        <th className="py-2.5 px-3">Suite</th>
-                        <th className="py-2.5 px-3">Agent</th>
-                        <th className="py-2.5 px-3">Progress</th>
-                        <th className="py-2.5 px-3">Created</th>
-                        <th className="py-2.5 pl-3 pr-4 text-right">Actions</th>
+                      <tr className="border-b g-divider g-subtle text-[11px] font-semibold uppercase tracking-wider g-text-muted">
+                        <th className="py-3 pl-4 pr-2 w-10">{t("eval.col.pick")}</th>
+                        <th className="py-3 px-3">{t("eval.col.expBatch")}</th>
+                        <th className="py-3 px-3">{t("eval.col.suite")}</th>
+                        <th className="py-3 px-3">{t("eval.col.agent")}</th>
+                        <th className="py-3 px-3">{t("eval.col.progress")}</th>
+                        <th className="py-3 px-3">{t("eval.col.created")}</th>
+                        <th className="py-3 pl-3 pr-4 text-right">{t("eval.col.actions")}</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/70 text-xs">
+                    <tbody className="divide-y g-divider text-xs">
                       {batches.map(batch => {
                         const selectedIdx = selectedBatchIds.indexOf(batch.batchId);
                         const isSelected = selectedIdx >= 0;
@@ -405,76 +402,72 @@ export function EvaluationsPage({
                         const pctActive = (batch.active / total) * 100;
                         const pctFailed = (batch.failed / total) * 100;
                         return (
-                          <tr
-                            key={batch.batchId}
-                            className={`transition-colors ${
-                              isInspected ? "bg-indigo-500/10" : "hover:bg-slate-900/80"
-                            }`}
-                          >
-                            <td className="py-3 pl-4 pr-2">
+                          <tr key={batch.batchId} className={`transition-colors ${isInspected ? "bg-[var(--accent-soft)]" : "g-hover"}`}>
+                            <td className="py-3.5 pl-4 pr-2">
                               <button
                                 type="button"
                                 onClick={() => onToggleBatchSelect(batch.batchId)}
-                                title="Select batch for multi-batch comparison"
-                                className="text-slate-400 hover:text-indigo-300"
+                                className="g-text-muted hover:text-[var(--accent)]"
                               >
                                 {isSelected ? (
-                                  <CheckSquare className="h-4 w-4 text-indigo-400" />
+                                  <CheckSquare className="h-4 w-4 text-[var(--accent)]" />
                                 ) : (
                                   <Square className="h-4 w-4" />
                                 )}
                               </button>
                             </td>
-                            <td className="py-3 px-3">
+                            <td className="py-3.5 px-3">
                               <div className="flex items-center gap-2">
                                 <button
                                   type="button"
                                   onClick={() => loadBatchDetail(batch.batchId)}
-                                  className="font-semibold text-slate-100 hover:text-indigo-300 text-left"
+                                  className="font-semibold g-text hover:text-[var(--accent)] text-left"
                                 >
                                   {batch.experimentName}
                                 </button>
                                 {selectedIdx === 0 && (
-                                  <span className="rounded bg-indigo-500/20 border border-indigo-400/35 px-1.5 py-0.2 text-[10px] font-mono text-indigo-200">
+                                  <span className="rounded-full bg-[var(--accent-soft)] border border-[var(--accent-border)] px-2 py-0.2 text-[10px] font-mono font-semibold text-[var(--accent-text)]">
                                     BASE
                                   </span>
                                 )}
                                 {batch.cancelledBatch && <StatusBadge status="cancelled" />}
                               </div>
-                              <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                              <div className="text-[11px] font-mono g-text-muted mt-0.5">
                                 {batch.batchId} · repeat×{batch.repeatCount}
                               </div>
                             </td>
-                            <td className="py-3 px-3">
-                              <div className="text-slate-200 font-medium">{batch.suiteName}</div>
-                              <div className="text-[11px] font-mono text-slate-500">v{batch.suiteSeq}</div>
+                            <td className="py-3.5 px-3">
+                              <div className="g-text font-medium">{batch.suiteName}</div>
+                              <div className="text-[11px] font-mono g-text-muted">v{batch.suiteSeq}</div>
                             </td>
-                            <td className="py-3 px-3">
-                              <div className="text-slate-200">{batch.agentName}</div>
-                              <div className="text-[11px] font-mono text-slate-500">{shortId(batch.agentRevisionId, 8)}</div>
+                            <td className="py-3.5 px-3">
+                              <div className="g-text">{batch.agentName}</div>
+                              <div className="text-[11px] font-mono g-text-muted">{shortId(batch.agentRevisionId, 8)}</div>
                             </td>
-                            <td className="py-3 px-3 min-w-[160px]">
-                              <div className="flex items-center justify-between text-[11px] font-mono mb-1">
-                                <span className="text-emerald-300">{batch.delivered}/{batch.planned} delivered</span>
-                                {batch.failed > 0 && <span className="text-rose-400">{batch.failed} err</span>}
+                            <td className="py-3.5 px-3 min-w-[160px]">
+                              <div className="flex items-center justify-between text-[11px] font-mono mb-1.5">
+                                <span className="text-emerald-700 dark:text-emerald-300 font-medium">
+                                  {t("eval.delivered", { delivered: batch.delivered, planned: batch.planned })}
+                                </span>
+                                {batch.failed > 0 && <span className="text-rose-600 dark:text-rose-400">{batch.failed} err</span>}
                               </div>
-                              <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden flex">
+                              <div className="h-1.5 w-full rounded-full bg-[var(--chart-track)] overflow-hidden flex">
                                 <div className="bg-emerald-500 h-full" style={{ width: `${pctDelivered}%` }} />
-                                <div className="bg-indigo-400 h-full" style={{ width: `${pctActive}%` }} />
+                                <div className="bg-indigo-500 h-full" style={{ width: `${pctActive}%` }} />
                                 <div className="bg-rose-500 h-full" style={{ width: `${pctFailed}%` }} />
                               </div>
                             </td>
-                            <td className="py-3 px-3 text-[11px] font-mono text-slate-400 whitespace-nowrap">
+                            <td className="py-3.5 px-3 text-[11px] font-mono g-text-muted whitespace-nowrap">
                               {formatTimestamp(batch.createdAt)}
                             </td>
-                            <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap">
+                            <td className="py-3.5 pl-3 pr-4 text-right whitespace-nowrap">
                               <div className="inline-flex items-center gap-1.5">
                                 <button
                                   type="button"
                                   onClick={() => loadBatchDetail(batch.batchId)}
-                                  className="rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2 py-1 text-[11px] text-slate-200"
+                                  className="rounded-lg g-btn-secondary px-2.5 py-1 text-[11px] font-medium"
                                 >
-                                  Inspect
+                                  {t("eval.inspect")}
                                 </button>
                                 {!batch.cancelledBatch && batch.delivered + batch.failed + batch.cancelled < batch.planned && (
                                   <>
@@ -482,14 +475,10 @@ export function EvaluationsPage({
                                       type="button"
                                       disabled={busyAction === `resume:${batch.batchId}`}
                                       onClick={() =>
-                                        runBatchAction(
-                                          `resume:${batch.batchId}`,
-                                          () => api.resumeBatch(batch.batchId),
-                                          `Resumed batch ${batch.batchId}.`,
-                                        )
+                                        runBatchAction(`resume:${batch.batchId}`, () => api.resumeBatch(batch.batchId), `Resumed batch ${batch.batchId}.`)
                                       }
                                       title="Resume batch"
-                                      className="rounded border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 p-1 text-emerald-300"
+                                      className="rounded-lg border border-emerald-500/35 bg-emerald-500/12 p-1.5 text-emerald-700 dark:text-emerald-300"
                                     >
                                       <RotateCcw className="h-3.5 w-3.5" />
                                     </button>
@@ -497,14 +486,10 @@ export function EvaluationsPage({
                                       type="button"
                                       disabled={busyAction === `cancel:${batch.batchId}`}
                                       onClick={() =>
-                                        runBatchAction(
-                                          `cancel:${batch.batchId}`,
-                                          () => api.cancelBatch(batch.batchId),
-                                          `Cancelled batch ${batch.batchId}.`,
-                                        )
+                                        runBatchAction(`cancel:${batch.batchId}`, () => api.cancelBatch(batch.batchId), `Cancelled batch ${batch.batchId}.`)
                                       }
                                       title="Cancel batch"
-                                      className="rounded border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 p-1 text-rose-300"
+                                      className="rounded-lg border border-rose-500/35 bg-rose-500/12 p-1.5 text-rose-700 dark:text-rose-300"
                                     >
                                       <StopCircle className="h-3.5 w-3.5" />
                                     </button>
@@ -522,13 +507,12 @@ export function EvaluationsPage({
             )}
           </div>
 
-          {/* Right Batch Detail Inspector */}
           {inspectedBatchId && (
-            <div className="xl:col-span-5 rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-4 self-start">
+            <div className="xl:col-span-5 rounded-2xl g-card p-5 space-y-4 self-start">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-slate-100">Batch Member Details</div>
-                  <div className="text-[11px] font-mono text-slate-400 truncate mt-0.5">{inspectedBatchId}</div>
+                  <div className="text-sm font-semibold g-text">{t("eval.memberDetails")}</div>
+                  <div className="text-xs font-mono g-text-muted truncate mt-0.5">{inspectedBatchId}</div>
                 </div>
                 <button
                   type="button"
@@ -536,37 +520,37 @@ export function EvaluationsPage({
                     setInspectedBatchId(null);
                     setInspectedBatch(null);
                   }}
-                  className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                  className="rounded-lg p-1 g-text-muted g-hover"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
               {inspectLoading || !inspectedBatch ? (
-                <div className="py-8 text-center text-xs text-slate-500">Loading batch inspection…</div>
+                <div className="py-8 text-center text-xs g-text-muted">{t("eval.loadingBatch")}</div>
               ) : (
                 <>
                   <div className="grid grid-cols-4 gap-2 text-center">
                     {[
-                      { label: "Planned", val: inspectedBatch.counts.planned, cls: "text-slate-200" },
-                      { label: "Delivered", val: inspectedBatch.counts.delivered, cls: "text-emerald-300" },
-                      { label: "Graded", val: inspectedBatch.counts.fullyGraded, cls: "text-indigo-300" },
-                      { label: "Errors", val: inspectedBatch.counts.failed + inspectedBatch.counts.executionErrors, cls: "text-rose-300" },
+                      { label: t("eval.stat.planned"), val: inspectedBatch.counts.planned, cls: "g-text" },
+                      { label: t("eval.stat.delivered"), val: inspectedBatch.counts.delivered, cls: "text-emerald-600 dark:text-emerald-400" },
+                      { label: t("eval.stat.graded"), val: inspectedBatch.counts.fullyGraded, cls: "text-[var(--accent)]" },
+                      { label: t("eval.stat.errors"), val: inspectedBatch.counts.failed + inspectedBatch.counts.executionErrors, cls: "text-rose-600 dark:text-rose-400" },
                     ].map(stat => (
-                      <div key={stat.label} className="rounded-lg border border-slate-800 bg-slate-950/70 p-2">
-                        <div className={`text-sm font-mono font-bold ${stat.cls}`}>{stat.val}</div>
-                        <div className="text-[10px] text-slate-500">{stat.label}</div>
+                      <div key={stat.label} className="rounded-xl g-subtle border p-2.5">
+                        <div className={`text-base font-semibold tabular-nums ${stat.cls}`}>{stat.val}</div>
+                        <div className="text-[10px] g-text-muted">{stat.label}</div>
                       </div>
                     ))}
                   </div>
 
-                  <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
+                  <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
                     {inspectedBatch.members.map(member => (
-                      <div key={member.key} className="rounded-lg border border-slate-800/90 bg-slate-950/60 p-3 space-y-2">
+                      <div key={member.key} className="rounded-xl g-subtle border p-3.5 space-y-2">
                         <div className="flex items-center justify-between gap-2">
-                          <div className="font-mono text-xs font-semibold text-slate-200">
+                          <div className="font-mono text-xs font-semibold g-text">
                             {member.caseKey}
-                            <span className="text-slate-500 font-normal ml-1.5">#{member.repeatIndex}</span>
+                            <span className="g-text-muted font-normal ml-1.5">#{member.repeatIndex}</span>
                           </div>
                           <StatusBadge status={member.status} />
                         </div>
@@ -575,14 +559,12 @@ export function EvaluationsPage({
                           {member.requirements.map(req => (
                             <div
                               key={req.key}
-                              className="flex items-center justify-between gap-2 rounded bg-slate-900/70 px-2.5 py-1.5 text-[11px]"
+                              className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)] border g-divider px-3 py-2 text-[11px]"
                             >
                               <div className="flex items-center gap-2 min-w-0">
-                                <span className="font-mono text-slate-300 truncate">{req.key}</span>
+                                <span className="font-mono g-text-secondary truncate">{req.key}</span>
                                 <GradeBadge grade={req.grade} />
-                                {req.notStarted && (
-                                  <span className="text-[10px] text-slate-500 font-mono">({req.notStarted})</span>
-                                )}
+                                {req.notStarted && <span className="text-[10px] g-text-faint font-mono">({req.notStarted})</span>}
                               </div>
                               {member.status === "delivered" && (
                                 <button
@@ -595,9 +577,9 @@ export function EvaluationsPage({
                                       `Triggered regrade for ${member.key} / ${req.key}.`,
                                     )
                                   }
-                                  className="shrink-0 rounded border border-slate-700 hover:border-indigo-500/40 bg-slate-900 hover:bg-indigo-500/15 px-2 py-0.5 text-[10px] text-slate-300 hover:text-indigo-200"
+                                  className="shrink-0 rounded-md g-btn-secondary px-2 py-0.5 text-[10px] font-medium"
                                 >
-                                  Regrade
+                                  {t("eval.regrade")}
                                 </button>
                               )}
                             </div>
@@ -613,21 +595,21 @@ export function EvaluationsPage({
         </div>
       )}
 
-      {/* ==================== TAB 2: SUITES ==================== */}
+      {/* TAB 2: SUITES */}
       {subTab === "suites" && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="lg:col-span-4 space-y-2">
+          <div className="lg:col-span-4 space-y-2.5">
             {suites.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/30 p-8 text-center space-y-3">
-                <FileCode2 className="h-7 w-7 text-slate-600 mx-auto" />
-                <div className="text-xs text-slate-400">No evaluation suites imported yet.</div>
+              <div className="rounded-2xl g-card p-8 text-center space-y-3">
+                <FileCode2 className="h-7 w-7 g-text-faint mx-auto" />
+                <div className="text-xs g-text-muted">{t("eval.noSuites")}</div>
                 <button
                   type="button"
                   onClick={() => setShowImportModal(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-500/20 border border-indigo-500/40 px-3 py-1.5 text-xs font-medium text-indigo-200"
+                  className="inline-flex items-center gap-1.5 rounded-lg g-btn-primary px-3.5 py-2 text-xs font-semibold"
                 >
                   <Upload className="h-3.5 w-3.5" />
-                  Import YAML / JSON Suite
+                  {t("eval.importSuite")}
                 </button>
               </div>
             ) : (
@@ -639,19 +621,19 @@ export function EvaluationsPage({
                     key={suite.id}
                     type="button"
                     onClick={() => setSelectedSuiteId(suite.id)}
-                    className={`w-full text-left rounded-xl border p-3.5 transition-colors flex items-center justify-between gap-2 ${
+                    className={`w-full text-left rounded-2xl border p-4 transition-all flex items-center justify-between gap-2 ${
                       active
-                        ? "border-indigo-500/45 bg-indigo-500/10"
-                        : "border-slate-800 bg-slate-900/40 hover:bg-slate-900/80"
+                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
+                        : "g-card g-hover"
                     }`}
                   >
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-100 truncate">{suite.name}</div>
-                      <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                      <div className="text-sm font-semibold g-text truncate">{suite.name}</div>
+                      <div className="text-xs font-mono g-text-muted mt-0.5">
                         v{suite.head.seq} · {caseCount ?? "?"} case{caseCount === 1 ? "" : "s"} · {shortId(suite.id, 8)}
                       </div>
                     </div>
-                    <ChevronRight className={`h-4 w-4 shrink-0 ${active ? "text-indigo-400" : "text-slate-600"}`} />
+                    <ChevronRight className={`h-4 w-4 shrink-0 ${active ? "text-[var(--accent)]" : "g-text-faint"}`} />
                   </button>
                 );
               })
@@ -660,34 +642,32 @@ export function EvaluationsPage({
 
           <div className="lg:col-span-8">
             {suiteLoading ? (
-              <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-8 text-center text-xs text-slate-400">
-                Loading frozen suite snapshot…
-              </div>
+              <div className="rounded-2xl g-card p-10 text-center text-xs g-text-muted">{t("eval.loadingSuite")}</div>
             ) : suiteDetail ? (
-              <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+              <div className="rounded-2xl g-card p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b g-divider pb-3.5">
                   <div>
-                    <h3 className="text-sm font-semibold text-slate-100">{suiteDetail.name}</h3>
-                    <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                    <h3 className="text-base font-semibold g-text">{suiteDetail.name}</h3>
+                    <div className="text-xs font-mono g-text-muted mt-0.5">
                       {suiteDetail.suite.definitionId} · rev v{suiteDetail.suite.seq} ({shortId(suiteDetail.suite.revisionId, 10)})
                     </div>
                   </div>
-                  <span className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] font-mono text-slate-300">
-                    {suiteDetail.cases.length} frozen case{suiteDetail.cases.length === 1 ? "" : "s"}
+                  <span className="rounded-full g-subtle border px-3 py-1 text-xs font-mono g-text-secondary">
+                    {t("eval.frozenCases", { count: suiteDetail.cases.length })}
                   </span>
                 </div>
 
                 <div className="space-y-3">
                   {suiteDetail.cases.map(c => (
-                    <div key={c.key} className="rounded-lg border border-slate-800/90 bg-slate-950/60 p-3.5 space-y-2.5">
+                    <div key={c.key} className="rounded-xl g-subtle border p-4 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
-                          <span className="font-mono text-xs font-semibold text-indigo-200">{c.key}</span>
-                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono text-slate-300">
+                          <span className="font-mono text-xs font-semibold text-[var(--accent-text)]">{c.key}</span>
+                          <span className="rounded-full bg-[var(--bg-surface)] border g-divider px-2 py-0.5 text-[10px] font-mono g-text-secondary">
                             {c.origin?.type ?? "historical"}
                           </span>
                         </div>
-                        <span className="text-[11px] font-mono text-slate-500">
+                        <span className="text-[11px] font-mono g-text-muted">
                           task {shortId(c.taskRevision.definitionId, 8)} v{c.taskRevision.seq}
                         </span>
                       </div>
@@ -696,16 +676,16 @@ export function EvaluationsPage({
                         {c.bindings.map(b => (
                           <div
                             key={b.key}
-                            className="rounded border border-slate-800 bg-slate-900/70 px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2"
+                            className="rounded-lg bg-[var(--bg-surface)] border g-divider px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2"
                           >
                             <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono font-semibold text-slate-200">{b.key}</span>
-                              <span className="text-slate-500">grader</span>
-                              <span className="font-mono text-cyan-300">
+                              <span className="font-mono font-semibold g-text">{b.key}</span>
+                              <span className="g-text-faint">grader</span>
+                              <span className="font-mono text-sky-700 dark:text-sky-300">
                                 {shortId(b.graderRevision.definitionId, 8)} v{b.graderRevision.seq}
                               </span>
                               {b.includeTrace && b.includeTrace !== "none" && (
-                                <span className="rounded bg-violet-500/15 border border-violet-500/30 px-1.5 py-0.2 text-[10px] font-mono text-violet-300">
+                                <span className="rounded-full bg-violet-500/12 border border-violet-500/30 px-2 py-0.2 text-[10px] font-mono text-violet-700 dark:text-violet-300">
                                   trace:{b.includeTrace}
                                 </span>
                               )}
@@ -714,7 +694,7 @@ export function EvaluationsPage({
                               {b.materials.map(m => (
                                 <span
                                   key={`${m.role}:${m.path}`}
-                                  className="rounded bg-slate-800/90 border border-slate-700 px-1.5 py-0.5 text-[10px] font-mono text-slate-300"
+                                  className="rounded-md g-subtle border px-2 py-0.5 text-[10px] font-mono g-text-secondary"
                                 >
                                   {m.role}: {m.path}
                                 </span>
@@ -728,43 +708,36 @@ export function EvaluationsPage({
                 </div>
               </div>
             ) : (
-              <div className="rounded-xl border border-slate-800 bg-slate-900/30 p-8 text-center text-xs text-slate-500">
-                Select a suite to inspect its frozen cases, graders, and grader-private materials.
-              </div>
+              <div className="rounded-2xl g-card p-10 text-center text-xs g-text-muted">{t("eval.selectSuite")}</div>
             )}
           </div>
         </div>
       )}
 
-      {/* ==================== TAB 3: EXPERIMENT PLANS ==================== */}
+      {/* TAB 3: EXPERIMENT PLANS */}
       {subTab === "experiments" && (
-        <div className="space-y-3">
+        <div>
           {experiments.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/30 p-10 text-center space-y-3">
-              <div className="text-sm font-medium text-slate-300">No experiment plans defined</div>
-              <p className="text-xs text-slate-500">
-                Bind an immutable suite revision and an agent revision into an Experiment Plan, then launch one or more batches.
-              </p>
+            <div className="rounded-2xl g-card p-12 text-center space-y-2.5">
+              <div className="text-sm font-semibold g-text">{t("eval.noPlansTitle")}</div>
+              <p className="text-xs g-text-muted max-w-md mx-auto">{t("eval.noPlansDesc")}</p>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
               {experiments.map(plan => (
-                <div
-                  key={plan.id}
-                  className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 flex flex-col justify-between gap-4"
-                >
-                  <div className="space-y-2">
+                <div key={plan.id} className="rounded-2xl g-card p-5 flex flex-col justify-between gap-4">
+                  <div className="space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
-                      <h3 className="text-sm font-semibold text-slate-100">{plan.name}</h3>
-                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono text-slate-300">
+                      <h3 className="text-sm font-semibold g-text">{plan.name}</h3>
+                      <span className="rounded-full g-subtle border px-2 py-0.5 text-[10px] font-mono g-text-secondary">
                         {plan.cases.length} cases
                       </span>
                     </div>
-                    <div className="text-[11px] font-mono text-slate-400 space-y-1">
+                    <div className="text-xs font-mono g-text-muted space-y-1">
                       <div>Plan: {shortId(plan.id, 12)}</div>
                       <div>Suite: {shortId(plan.suite.definitionId, 10)} (v{plan.suite.seq})</div>
                       <div>Agent: {shortId(plan.agent.definitionId, 10)} (v{plan.agent.seq})</div>
-                      <div className="text-slate-500">Created {formatTimestamp(plan.createdAt)}</div>
+                      <div className="g-text-faint">Created {formatTimestamp(plan.createdAt)}</div>
                     </div>
                   </div>
 
@@ -775,10 +748,10 @@ export function EvaluationsPage({
                       setRepeatCount(1);
                       setTaskConcurrency(5);
                     }}
-                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 px-3 py-2 text-xs font-semibold text-emerald-200 transition-colors"
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-white transition-colors"
                   >
-                    <Play className="h-3.5 w-3.5" />
-                    Launch New Batch
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    {t("eval.launchNewBatch")}
                   </button>
                 </div>
               ))}
@@ -787,24 +760,21 @@ export function EvaluationsPage({
         </div>
       )}
 
-      {/* ==================== MODAL: IMPORT SUITE ==================== */}
+      {/* MODAL: IMPORT SUITE */}
       {showImportModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl rounded-2xl border border-slate-700/80 bg-slate-900 shadow-2xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+        <div className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl rounded-2xl g-modal overflow-hidden">
+            <div className="px-6 py-4 border-b g-divider flex items-center justify-between">
               <div>
-                <h2 className="text-sm font-semibold text-slate-100">Import Evaluation Suite (YAML / JSON)</h2>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  Uses the exact same <code className="text-indigo-300">grounds.suite-import/v1</code> parser as the CLI.
-                </p>
+                <h2 className="text-sm font-semibold g-text">{t("eval.importModalTitle")}</h2>
+                <p className="text-xs g-text-muted mt-0.5">{t("eval.importModalDesc")}</p>
               </div>
-              <button type="button" onClick={() => setShowImportModal(false)} className="text-slate-400 hover:text-slate-200">
+              <button type="button" onClick={() => setShowImportModal(false)} className="rounded-lg p-1 g-text-muted g-hover">
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="p-5 space-y-4">
-              {/* Drag & Drop File Target */}
+            <div className="p-6 space-y-4">
               <div
                 onDragOver={e => {
                   e.preventDefault();
@@ -817,17 +787,17 @@ export function EvaluationsPage({
                   const file = e.dataTransfer.files[0];
                   if (file) void handleFileDrop(file);
                 }}
-                className={`rounded-xl border-2 border-dashed p-4 text-center transition-colors ${
+                className={`rounded-xl border-2 border-dashed p-5 text-center transition-colors ${
                   dragOver
-                    ? "border-indigo-400 bg-indigo-500/10"
-                    : "border-slate-700 bg-slate-950/50 hover:border-slate-600"
+                    ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                    : "g-divider g-subtle"
                 }`}
               >
-                <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-slate-300">
-                  <Upload className="h-4 w-4 text-indigo-400" />
-                  <span>Drop a .yaml / .yml / .json file here, or</span>
-                  <label className="cursor-pointer rounded-md border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2.5 py-1 text-xs font-medium text-slate-100">
-                    Choose File
+                <div className="flex flex-wrap items-center justify-center gap-3 text-xs g-text-secondary">
+                  <Upload className="h-4 w-4 text-[var(--accent)]" />
+                  <span>{t("eval.dropHint")}</span>
+                  <label className="cursor-pointer rounded-lg g-btn-secondary px-3 py-1 text-xs font-medium">
+                    {t("eval.chooseFile")}
                     <input
                       type="file"
                       accept=".yaml,.yml,.json"
@@ -844,34 +814,32 @@ export function EvaluationsPage({
                       setImportContent(SAMPLE_SUITE_YAML);
                       setImportFormat("yaml");
                     }}
-                    className="text-indigo-300 hover:text-indigo-200 underline underline-offset-2"
+                    className="text-[var(--accent)] hover:underline font-medium"
                   >
-                    Load Sample YAML
+                    {t("eval.loadSample")}
                   </button>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
-                  <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                    Suite Name Override (optional)
-                  </label>
+                  <label className="block text-xs font-medium g-text-secondary mb-1.5">{t("eval.suiteNameOverride")}</label>
                   <input
                     type="text"
                     value={importName}
                     onChange={e => setImportName(e.target.value)}
-                    placeholder="Leave blank to use name inside file"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+                    placeholder={t("eval.suiteNamePlaceholder")}
+                    className="w-full rounded-xl g-input px-3 py-2 text-xs"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-400 mb-1">Format Hint</label>
+                  <label className="block text-xs font-medium g-text-secondary mb-1.5">{t("eval.formatHint")}</label>
                   <select
                     value={importFormat}
                     onChange={e => setImportFormat(e.target.value as "yaml" | "json" | "")}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-xl g-input px-3 py-2 text-xs"
                   >
-                    <option value="">Auto-detect</option>
+                    <option value="">{t("eval.autoDetect")}</option>
                     <option value="yaml">YAML</option>
                     <option value="json">JSON</option>
                   </select>
@@ -879,67 +847,63 @@ export function EvaluationsPage({
               </div>
 
               <div>
-                <label className="block text-[11px] font-medium text-slate-400 mb-1">Suite Definition Content</label>
+                <label className="block text-xs font-medium g-text-secondary mb-1.5">{t("eval.suiteContent")}</label>
                 <textarea
                   rows={12}
                   value={importContent}
                   onChange={e => setImportContent(e.target.value)}
-                  placeholder="Paste grounds.suite-import/v1 YAML or JSON here…"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                  placeholder={t("eval.suiteContentPlaceholder")}
+                  className="w-full rounded-xl g-input p-3.5 font-mono text-xs"
                 />
               </div>
             </div>
 
-            <div className="px-5 py-3.5 border-t border-slate-800 flex items-center justify-end gap-2 bg-slate-900/80">
-              <button
-                type="button"
-                onClick={() => setShowImportModal(false)}
-                className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
-              >
-                Cancel
+            <div className="px-6 py-4 border-t g-divider flex items-center justify-end gap-2">
+              <button type="button" onClick={() => setShowImportModal(false)} className="rounded-lg g-btn-secondary px-4 py-2 text-xs font-medium">
+                {t("common.cancel")}
               </button>
               <button
                 type="button"
                 disabled={!importContent.trim() || busyAction === "import-suite"}
                 onClick={handleImportSubmit}
-                className="rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 px-4 py-1.5 text-xs font-semibold text-white"
+                className="rounded-lg g-btn-primary disabled:opacity-50 px-4 py-2 text-xs font-semibold"
               >
-                {busyAction === "import-suite" ? "Importing…" : "Import & Freeze Snapshot"}
+                {busyAction === "import-suite" ? t("eval.importing") : t("eval.importFreeze")}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* ==================== MODAL: DEFINE EXPERIMENT ==================== */}
+      {/* MODAL: DEFINE EXPERIMENT */}
       {showDefineModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-700/80 bg-slate-900 shadow-2xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-100">Define Experiment Plan</h2>
-              <button type="button" onClick={() => setShowDefineModal(false)} className="text-slate-400 hover:text-slate-200">
+        <div className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-2xl g-modal overflow-hidden">
+            <div className="px-6 py-4 border-b g-divider flex items-center justify-between">
+              <h2 className="text-sm font-semibold g-text">{t("eval.defineModalTitle")}</h2>
+              <button type="button" onClick={() => setShowDefineModal(false)} className="rounded-lg p-1 g-text-muted g-hover">
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="p-5 space-y-3.5 text-xs">
+            <div className="p-6 space-y-4 text-xs">
               <div>
-                <label className="block text-[11px] font-medium text-slate-400 mb-1">Experiment Name</label>
+                <label className="block text-xs font-medium g-text-secondary mb-1.5">{t("eval.expName")}</label>
                 <input
                   type="text"
                   value={expName}
                   onChange={e => setExpName(e.target.value)}
                   placeholder="e.g. gpt-5-codex-baseline"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-xl g-input px-3 py-2"
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-slate-400 mb-1">Evaluation Suite (latest revision)</label>
+                <label className="block text-xs font-medium g-text-secondary mb-1.5">{t("eval.evalSuite")}</label>
                 <select
                   value={expSuiteId}
                   onChange={e => setExpSuiteId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-xl g-input px-3 py-2"
                 >
-                  <option value="">Select a suite…</option>
+                  <option value="">{t("eval.selectSuiteOpt")}</option>
                   {suites.map(s => (
                     <option key={s.id} value={s.id}>
                       {s.name} (v{s.head.seq})
@@ -948,13 +912,13 @@ export function EvaluationsPage({
                 </select>
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-slate-400 mb-1">Agent Revision</label>
+                <label className="block text-xs font-medium g-text-secondary mb-1.5">{t("eval.agentRev")}</label>
                 <select
                   value={expAgentId}
                   onChange={e => setExpAgentId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-xl g-input px-3 py-2"
                 >
-                  <option value="">Select an agent…</option>
+                  <option value="">{t("eval.selectAgentOpt")}</option>
                   {(assets?.agents ?? []).map(a => (
                     <option key={a.id} value={a.id}>
                       {a.name} (v{a.head.seq})
@@ -963,90 +927,86 @@ export function EvaluationsPage({
                 </select>
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-slate-400 mb-1">Repository Path (for coding cases)</label>
+                <label className="block text-xs font-medium g-text-secondary mb-1.5">{t("eval.repoPath")}</label>
                 <input
                   type="text"
                   value={expRepoPath}
                   onChange={e => setExpRepoPath(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100 focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-xl g-input px-3 py-2 font-mono"
                 />
               </div>
             </div>
-            <div className="px-5 py-3.5 border-t border-slate-800 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowDefineModal(false)}
-                className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300"
-              >
-                Cancel
+            <div className="px-6 py-4 border-t g-divider flex items-center justify-end gap-2">
+              <button type="button" onClick={() => setShowDefineModal(false)} className="rounded-lg g-btn-secondary px-4 py-2 text-xs font-medium">
+                {t("common.cancel")}
               </button>
               <button
                 type="button"
                 disabled={busyAction === "define-exp"}
                 onClick={handleDefineExperiment}
-                className="rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 px-4 py-1.5 text-xs font-semibold text-white"
+                className="rounded-lg g-btn-primary disabled:opacity-50 px-4 py-2 text-xs font-semibold"
               >
-                {busyAction === "define-exp" ? "Defining…" : "Create Plan"}
+                {busyAction === "define-exp" ? t("eval.defining") : t("eval.createPlan")}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* ==================== MODAL: LAUNCH BATCH ==================== */}
+      {/* MODAL: LAUNCH BATCH */}
       {launchPlan && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl border border-slate-700/80 bg-slate-900 shadow-2xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-100">Launch Batch · {launchPlan.name}</h2>
-              <button type="button" onClick={() => setLaunchPlan(null)} className="text-slate-400 hover:text-slate-200">
+        <div className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl g-modal overflow-hidden">
+            <div className="px-6 py-4 border-b g-divider flex items-center justify-between">
+              <h2 className="text-sm font-semibold g-text">{t("eval.launchModalTitle", { name: launchPlan.name })}</h2>
+              <button type="button" onClick={() => setLaunchPlan(null)} className="rounded-lg p-1 g-text-muted g-hover">
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="p-5 space-y-4 text-xs">
+            <div className="p-6 space-y-4 text-xs">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-400 mb-1">Repeat Count (N)</label>
+                  <label className="block text-xs font-medium g-text-secondary mb-1.5">{t("eval.repeatCount")}</label>
                   <input
                     type="number"
                     min={1}
                     max={20}
                     value={repeatCount}
                     onChange={e => setRepeatCount(Number(e.target.value) || 1)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+                    className="w-full rounded-xl g-input px-3 py-2 font-mono"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-400 mb-1">Task Concurrency</label>
+                  <label className="block text-xs font-medium g-text-secondary mb-1.5">{t("eval.concurrency")}</label>
                   <input
                     type="number"
                     min={1}
                     max={32}
                     value={taskConcurrency}
                     onChange={e => setTaskConcurrency(Number(e.target.value) || 1)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+                    className="w-full rounded-xl g-input px-3 py-2 font-mono"
                   />
                 </div>
               </div>
-              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 text-[11px] text-slate-400">
-                Planned members: <strong className="text-slate-200 font-mono">{launchPlan.cases.length * Math.max(1, repeatCount)}</strong> ({launchPlan.cases.length} cases × {Math.max(1, repeatCount)} repeat)
+              <div className="rounded-xl g-subtle border p-3.5 text-xs g-text-secondary">
+                {t("eval.plannedMembers", {
+                  total: launchPlan.cases.length * Math.max(1, repeatCount),
+                  cases: launchPlan.cases.length,
+                  repeat: Math.max(1, repeatCount),
+                })}
               </div>
             </div>
-            <div className="px-5 py-3.5 border-t border-slate-800 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setLaunchPlan(null)}
-                className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300"
-              >
-                Cancel
+            <div className="px-6 py-4 border-t g-divider flex items-center justify-end gap-2">
+              <button type="button" onClick={() => setLaunchPlan(null)} className="rounded-lg g-btn-secondary px-4 py-2 text-xs font-medium">
+                {t("common.cancel")}
               </button>
               <button
                 type="button"
                 disabled={busyAction === "launch-batch"}
                 onClick={handleLaunchBatch}
-                className="rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 px-4 py-1.5 text-xs font-semibold text-slate-950"
+                className="rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-4 py-2 text-xs font-semibold text-white"
               >
-                {busyAction === "launch-batch" ? "Launching…" : "Launch Batch"}
+                {busyAction === "launch-batch" ? t("eval.launching") : t("eval.launchBatch")}
               </button>
             </div>
           </div>

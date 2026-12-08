@@ -3,9 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Grounds Local Workbench</title>
+    <title>Grounds · Local Workbench</title>
+    <script>
+      (function () {
+        var saved = localStorage.getItem("grounds-ui-theme");
+        var theme = saved === "dark" || saved === "light" ? saved : "light";
+        document.documentElement.dataset.theme = theme;
+      })();
+    </script>
   </head>
-  <body class="bg-slate-950 text-slate-100 antialiased selection:bg-indigo-500/30 selection:text-indigo-200">
+  <body class="antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

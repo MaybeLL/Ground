@@ -65,35 +65,35 @@ export function categoryColor(category: string, index: number): {
   const lower = category.trim().toLowerCase();
   if (lower === "pass" || lower === "passed" || lower === "satisfied" || lower === "correct" || lower === "exact" || lower === "yes") {
     return {
-      bg: "bg-emerald-500/15",
+      bg: "bg-emerald-500/12",
       fill: "#10b981",
-      text: "text-emerald-300",
+      text: "text-emerald-700 dark:text-emerald-300",
       border: "border-emerald-500/30",
     };
   }
   if (lower === "partial" || lower === "warn" || lower === "warning" || lower === "mixed" || lower === "acceptable") {
     return {
-      bg: "bg-amber-500/15",
+      bg: "bg-amber-500/12",
       fill: "#f59e0b",
-      text: "text-amber-300",
-      border: "border-amber-500/30",
+      text: "text-amber-800 dark:text-amber-300",
+      border: "border-amber-500/35",
     };
   }
   if (lower === "fail" || lower === "failed" || lower === "unsatisfied" || lower === "wrong" || lower === "no" || lower === "error") {
     return {
-      bg: "bg-rose-500/15",
+      bg: "bg-rose-500/12",
       fill: "#f43f5e",
-      text: "text-rose-300",
+      text: "text-rose-700 dark:text-rose-300",
       border: "border-rose-500/30",
     };
   }
 
   const palette = [
-    { bg: "bg-sky-500/15", fill: "#0ea5e9", text: "text-sky-300", border: "border-sky-500/30" },
-    { bg: "bg-violet-500/15", fill: "#8b5cf6", text: "text-violet-300", border: "border-violet-500/30" },
-    { bg: "bg-teal-500/15", fill: "#14b8a6", text: "text-teal-300", border: "border-teal-500/30" },
-    { bg: "bg-orange-500/15", fill: "#f97316", text: "text-orange-300", border: "border-orange-500/30" },
-    { bg: "bg-pink-500/15", fill: "#ec4899", text: "text-pink-300", border: "border-pink-500/30" },
+    { bg: "bg-sky-500/12", fill: "#0ea5e9", text: "text-sky-700 dark:text-sky-300", border: "border-sky-500/30" },
+    { bg: "bg-violet-500/12", fill: "#8b5cf6", text: "text-violet-700 dark:text-violet-300", border: "border-violet-500/30" },
+    { bg: "bg-teal-500/12", fill: "#14b8a6", text: "text-teal-700 dark:text-teal-300", border: "border-teal-500/30" },
+    { bg: "bg-orange-500/12", fill: "#f97316", text: "text-orange-700 dark:text-orange-300", border: "border-orange-500/30" },
+    { bg: "bg-pink-500/12", fill: "#ec4899", text: "text-pink-700 dark:text-pink-300", border: "border-pink-500/30" },
   ];
   return palette[index % palette.length]!;
 }

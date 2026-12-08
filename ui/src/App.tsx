@@ -10,6 +10,7 @@ import type {
 } from "./api/types";
 import { Layout, type NavTab } from "./components/Layout";
 import { QuickRunDrawer } from "./components/QuickRunDrawer";
+import { useI18n } from "./i18n";
 import { AssetsPage } from "./pages/AssetsPage";
 import { ComparePage } from "./pages/ComparePage";
 import { EvaluationsPage } from "./pages/EvaluationsPage";
@@ -42,6 +43,7 @@ function readInitialUrlState(): {
 }
 
 export function App() {
+  const { t } = useI18n();
   const initial = readInitialUrlState();
   const [activeTab, setActiveTab] = useState<NavTab>(initial.tab);
   const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>(initial.batchIds);
@@ -93,7 +95,7 @@ export function App() {
       setExperiments(ex.experiments);
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 401) {
-        setGlobalError("Session unauthorized. Re-open the authenticated URL printed by `grounds ui`.");
+        setGlobalError(t("app.unauthorized"));
       } else {
         setGlobalError(err instanceof Error ? err.message : String(err));
       }
@@ -150,7 +152,7 @@ export function App() {
       onOpenQuickRun={() => setQuickRunOpen(true)}
     >
       {globalError && (
-        <div className="mb-5 rounded-xl border border-rose-500/45 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+        <div className="mb-5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-700 dark:text-rose-200">
           {globalError}
         </div>
       )}
@@ -159,7 +161,9 @@ export function App() {
         <OverviewPage
           overview={overview}
           works={works}
+          onOpenQuickRun={() => setQuickRunOpen(true)}
           onOpenEvaluations={() => handleSelectTab("evaluations")}
+          onOpenAssets={() => handleSelectTab("assets")}
           onOpenCompare={handleOpenCompare}
           onOpenRun={handleOpenRun}
         />

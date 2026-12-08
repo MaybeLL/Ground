@@ -4,6 +4,7 @@ import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { AlertTriangle, Power, Terminal, X } from "lucide-react";
 import { api } from "../api/client";
+import { useI18n } from "../i18n";
 import { shortId } from "../utils/format";
 
 interface TerminalModalProps {
@@ -14,6 +15,7 @@ interface TerminalModalProps {
 }
 
 export function TerminalModal({ runId, taskSummary, onClose, onInterventionUpdated }: TerminalModalProps) {
+  const { t } = useI18n();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const [status, setStatus] = useState<"connecting" | "connected" | "closed" | "error">("connecting");
@@ -156,7 +158,7 @@ export function TerminalModal({ runId, taskSummary, onClose, onInterventionUpdat
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-semibold text-slate-100 truncate">
-                  Interactive Container Shell · {taskSummary}
+                  {t("term.title", { summary: taskSummary })}
                 </span>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[10px] font-mono border ${
@@ -188,7 +190,7 @@ export function TerminalModal({ runId, taskSummary, onClose, onInterventionUpdat
               className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-1.5 text-xs font-semibold text-amber-200"
             >
               <Power className="h-3.5 w-3.5" />
-              Detach (Keep Container Alive)
+              {t("term.detach")}
             </button>
             <button
               type="button"
@@ -204,9 +206,7 @@ export function TerminalModal({ runId, taskSummary, onClose, onInterventionUpdat
         {/* Audit Notice */}
         <div className="px-4 py-1.5 border-b border-amber-500/20 bg-amber-950/25 text-[11px] text-amber-200/90 flex items-center gap-2">
           <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-          <span>
-            Level 1 Intervention: this session is audited in the ledger (<code className="font-mono">container-shell</code>) and marks the run <code className="font-mono">human-assisted</code>. Closing detaches cleanly without stopping the container.
-          </span>
+          <span>{t("term.notice")}</span>
         </div>
 
         {errorText && (
