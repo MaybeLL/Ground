@@ -159,6 +159,9 @@ export class RuntimeRouter {
     if (!candidate) {
       return fail("unavailable", `${backend} runtime driver is not configured`);
     }
+    if (reqs.needsAllowlist && backend === "docker") {
+      return fail("unsupported", "docker runtime cannot enforce domain-level network allowlists");
+    }
     const probe = await candidate.probe();
     if (!probe.available) {
       return fail("unavailable", probe.reason ?? `${backend} runtime is unavailable`);
@@ -172,9 +175,6 @@ export class RuntimeRouter {
     }
     if (reqs.needsSecretProxy && !desc.capabilities.supportsSecretProxy) {
       return fail("unsupported", `${backend} runtime cannot protect secrets via a host TLS proxy`);
-    }
-    if (reqs.needsAllowlist && backend === "docker") {
-      return fail("unsupported", "docker runtime cannot enforce domain-level network allowlists");
     }
     return succeed({
       backend,

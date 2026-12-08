@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants as fsConstants, realpathSync } from "node:fs";
 import { hostname } from "node:os";
@@ -57,6 +58,14 @@ export async function probeMicrosandbox(): Promise<MicrosandboxProbe> {
   if (process.platform === "darwin") {
     if (process.arch !== "arm64") {
       return { available: false, reason: "microsandbox requires Apple Silicon (arm64) on macOS" };
+    }
+    try {
+      const hvSupport = execFileSync("sysctl", ["-n", "kern.hv_support"], { encoding: "utf8" }).trim();
+      if (hvSupport !== "1") {
+        return { available: false, reason: "microsandbox requires macOS Hypervisor.framework support (kern.hv_support=1)" };
+      }
+    } catch {
+      // If sysctl cannot be queried, defer to SDK availability.
     }
   } else if (process.platform === "linux") {
     try {

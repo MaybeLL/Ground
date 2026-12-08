@@ -59,7 +59,8 @@ test("public CLI prepares and runs credential-bearing env without a ledger", asy
   writeFileSync(file, JSON.stringify(grant));
   const invoke = (args: string[]) => execute(["env", ...args, "--config", join(root, "missing")], { cwd: workspace }) as Promise<any>;
   const granted = await invoke(["credential-grant", "--grant-file", file]);
-  assert.equal(granted.grant?.name, "model");
+  assert.equal(granted.command, "env.credential-grant");
+  assert.equal(granted.registered, true);
   const declarations = join(workspace, ".grounds", "environments"); mkdirSync(declarations, { recursive: true });
   writeFileSync(join(declarations, "dev.yaml"), "format: grounds.environment-definition/v1\nname: dev\nbackend: host\ncredentials:\n  - name: model\n");
   const up = await invoke(["up", "--definition", "dev"]);

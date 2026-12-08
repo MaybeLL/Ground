@@ -164,6 +164,26 @@ test("RuntimeRouter: rejects policy:'host' on OCI network:disabled, provides dir
   assert.equal(devc.ok, false);
   assert.equal(devc.error.code, "unsupported");
   assert.match(devc.error.message, /legacy DevcontainerRuntime/i);
+
+  // 4. Docker policy rejects domain allowlists as unsupported even when Docker daemon is absent
+  const offlineDockerRouter = new RuntimeRouter([
+    { backend: "docker", runtime: dockerNoDevcontainer, probe: async () => ({ available: false, reason: "spawn docker ENOENT" }) },
+  ]);
+  const dockerAllowlist = await offlineDockerRouter.select({
+    policy: "docker",
+    environment: { format: "grounds.oci/v1", image: "alpine:latest", network: { mode: "allowlist", allowHosts: ["api.openai.com"] } },
+  });
+  assert.equal(dockerAllowlist.ok, false);
+  assert.equal(dockerAllowlist.error.code, "unsupported");
+  assert.match(dockerAllowlist.error.message, /allowlist/i);
+
+  // 5. Sandbox markReady accepts long macOS host workspace paths (> 128 chars)
+  const sbReq = requestSandbox({ id: "sb-long-path", owner: { type: "task_run", id: "run-long-path" }, retention: "release", at: T0 });
+  assert.ok(sbReq.ok);
+  const longWorkspacePath = "/private/var/folders/9d/3p5m90456l59c17781c0s4q40000gn/T/grounds-test-workers.noindex/grounds-test-home-0-JsL2FT/tmp/grounds-m3b-compare-abcdef";
+  assert.ok(longWorkspacePath.length > 128);
+  const sbReadyLong = markReady(sbReq.value.state, { workspace: { ref: longWorkspacePath, origin: "own" }, at: T0 });
+  assert.ok(sbReadyLong.ok);
 });
 
 test("ContainerIntervention.openShell: missing or stopped container fails cleanly WITHOUT polluting autonomy", async () => {

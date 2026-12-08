@@ -525,7 +525,10 @@ test("after a confirmed push a lost attachment rejects the frozen submission and
     t.mock.method(TaskExecution.prototype,"submit",async()=>{throw new Error("interruption after push");},{times:1});
     assert.equal((await h.cli("work","deliver","--run",runId,"--session",sessionId,"--artifact",artifact.id)).ok,false);
     const db=new DatabaseSync(join(h.directory,"ledger.db"));
-    try {assert.equal(db.prepare("DELETE FROM work_intents WHERE request_id=?").run(artifact.id).changes,1);} finally {db.close();}
+    try {
+      assert.equal(db.prepare("DELETE FROM work_artifacts WHERE id=?").run(artifact.id).changes,1);
+      assert.equal(db.prepare("DELETE FROM work_intents WHERE request_id=?").run(artifact.id).changes,1);
+    } finally {db.close();}
     const original=SandboxLifecycle.prototype.settleRun;
     const settle=t.mock.method(SandboxLifecycle.prototype,"settleRun",original);
     settle.mock.mockImplementationOnce(async()=>{throw new Error("interrupted settlement");});

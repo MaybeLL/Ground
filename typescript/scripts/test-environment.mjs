@@ -17,7 +17,14 @@ export const createWorkerHome = worker => {
   return home;
 };
 
+const workerMsbHomes = new Map();
+
 export function removeWorkerHome(home) {
+  const msbHome = workerMsbHomes.get(home);
+  if (msbHome) {
+    workerMsbHomes.delete(home);
+    try { rmSync(msbHome, { recursive: true, force: true }); } catch {}
+  }
   try {rmSync(home,{recursive:true,force:true});return;}
   catch (error) {if (!["EACCES","EPERM","ENOTEMPTY"].includes(error.code)) throw error;}
   // The successful worker can own immutable Git material snapshots (0555).
@@ -34,8 +41,22 @@ export function removeWorkerHome(home) {
 }
 
 export const workerEnvironment = (home, environment = process.env) => {
-  return { ...environment, HOME: home, TMPDIR: join(home, 'tmp'),
-    GROUNDS_ENV_TEST_ROOT: environment.GROUNDS_ENV_TEST_ROOT || join(home, 'tmp') };
+  let msbHome = environment.MSB_HOME;
+  if (!msbHome && process.platform === 'darwin') {
+    msbHome = workerMsbHomes.get(home);
+    if (!msbHome) {
+      // macOS limits Unix domain socket paths to 104 bytes; keep MSB_HOME short under /tmp.
+      msbHome = realpathSync(mkdtempSync('/tmp/gm-'));
+      workerMsbHomes.set(home, msbHome);
+    }
+  }
+  return {
+    ...environment,
+    HOME: home,
+    TMPDIR: join(home, 'tmp'),
+    GROUNDS_ENV_TEST_ROOT: environment.GROUNDS_ENV_TEST_ROOT || join(home, 'tmp'),
+    ...(msbHome ? { MSB_HOME: msbHome } : {}),
+  };
 };
 
 export const mysqlEnabled = environment => ['HOST', 'DATABASE', 'USERNAME', 'PASSWORD']

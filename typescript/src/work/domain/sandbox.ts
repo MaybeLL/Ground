@@ -82,6 +82,8 @@ const isOccupant = (value: unknown): value is OccupantRef => {
   const o = value as OccupantRef;
   return !!o && typeof o === "object" && (o.type === "agent_execution" ? isId(o.id) : o.type === "command_step" && isId(o.gradingRecordId) && isNonNegativeInteger(o.ordinal));
 };
+const isWorkspaceRef = (value: unknown): value is Id =>
+  typeof value === "string" && value.length >= 1 && value.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(value);
 const gone = (s: Sandbox) => s.phase === "releasing" || s.phase === "released";
 
 export function requestSandbox(command: { location?: Sandbox["location"]; id: Id; owner: OwnerRef; retention: Retention; at: Timestamp }): Result<Decision<Sandbox, SandboxEvent>> {
@@ -104,7 +106,7 @@ function isValidRuntimeDescriptor(runtime: SandboxRuntimeInfo | undefined): bool
 }
 
 export function markReady(sandbox: Sandbox, command: { workspace: { ref: Id; origin: "own" | "borrowed" }; runtime?: Pick<SandboxRuntimeInfo, "instanceId" | "environmentRevisionId" | "backend" | "isolation">; at: Timestamp }): Step {
-  const bad = firstInvalid([["workspace", isId(command.workspace?.ref) && ["own", "borrowed"].includes(command.workspace.origin)],
+  const bad = firstInvalid([["workspace", isWorkspaceRef(command.workspace?.ref) && ["own", "borrowed"].includes(command.workspace.origin)],
     ["runtime", isValidRuntimeDescriptor(command.runtime)], ["at", isTimestamp(command.at)]]);
   if (bad) return bad;
   if (sandbox.phase !== "preparing") return conflict(`a ${sandbox.phase} sandbox cannot become ready`);
@@ -114,7 +116,7 @@ export function markReady(sandbox: Sandbox, command: { workspace: { ref: Id; ori
 
 /** Preparation failed; whatever already exists, in particular the workspace, is kept. */
 export function markBlocked(sandbox: Sandbox, command: { reason: string; runtime?: Sandbox["runtime"]; workspace?: { ref: Id; origin: "own" | "borrowed" }; at: Timestamp }): Step {
-  const bad = firstInvalid([["reason", isText(command.reason, 1024)], ["workspace", command.workspace === undefined || (isId(command.workspace.ref) && ["own", "borrowed"].includes(command.workspace.origin))], ["at", isTimestamp(command.at)]]);
+  const bad = firstInvalid([["reason", isText(command.reason, 1024)], ["workspace", command.workspace === undefined || (isWorkspaceRef(command.workspace.ref) && ["own", "borrowed"].includes(command.workspace.origin))], ["at", isTimestamp(command.at)]]);
   if (bad) return bad;
   if (sandbox.phase !== "preparing") return conflict(`a ${sandbox.phase} sandbox cannot be blocked`);
   return advance(sandbox, { phase: "blocked", blockedReason: command.reason, ...(command.runtime ? {runtime:command.runtime} : {}), ...(command.workspace ? { workspace: command.workspace } : {}) },
