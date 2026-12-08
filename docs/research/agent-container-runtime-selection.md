@@ -1,6 +1,6 @@
 # 本地 Agent 容器与沙箱技术选型调研
 
-日期：2026-12-04（2026-12-06 补充 `SIGKILL` 崩溃恢复、HTTPS TLS 凭据替换与真实 Pi Agent 实测）。状态：公开一手资料调研 + macOS Apple Silicon 本机对比与深度实测；已支撑 [0004 决策记录](../decisions/0004-sandbox-runtime-selection.md)，本文作为选型依据与实测证据留存。依据 [项目愿景第二版](../vision.md) 与 [0003 决策记录](../decisions/0003-vision-v2-restart.md)。
+日期：2026-12-04（2026-12-06 补充 `SIGKILL` 崩溃恢复、HTTPS TLS 凭据替换与真实 Pi Agent 实测）。状态：公开一手资料调研 + macOS Apple Silicon 本机对比与深度实测；已支撑 [决策 0005：统一沙箱运行时选型](../decisions/0005-sandbox-runtime-v2-and-no-silent-downgrade.md) 与 [SandboxRuntime v2 方案](../td/sandbox-runtime-v2.md)，本文作为选型依据与实测证据留存。依据 [项目愿景第二版](../vision.md)。
 
 ## 1. 选型目标与评估标准
 
@@ -119,7 +119,7 @@
 
 ### 5.4 Microsandbox 深度可靠性实测（2026-12-06，macOS Apple Silicon）
 
-针对 [0004 决策记录](../decisions/0004-sandbox-runtime-selection.md#5-实现前的必过验证关卡) 列出的关键未知风险，在同机对 `microsandbox@0.8.4` 补充了 3 组专项实测：
+针对 [SandboxRuntime v2 方案](../td/sandbox-runtime-v2.md) 与选型阶段列出的关键未知风险，在同机对 `microsandbox@0.8.4` 补充了 3 组专项实测：
 
 | 专项实测 | 实测设计 | 实测结果 | 关键工程发现 |
 | --- | --- | --- | --- |

@@ -1,6 +1,6 @@
 # 多 Agent 内核接入源码调研
 
-日期：2026-11-01。状态：源码研究与实现建议；不是已实现能力，也不自动成为已确认决策。对应[开发共识 D67 / D68](../decisions/0001-unified-agent-evaluation.md)。
+日期：2026-11-01。状态：源码研究与实现建议；不是已实现能力，也不自动成为已确认决策。对应现行约束 [决策 0005：运行时与能力显式声明](../decisions/0005-sandbox-runtime-v2-and-no-silent-downgrade.md) 与 [目标模型](../concepts/target-model.md)。
 
 本次三个研究 Agent 分别检查 Harbor、Vibe Kanban、ACP 及适配器，主 Agent 对照 Grounds 现有捕获链路和 Pi 官方接口文档。阅读了源码及部分测试源码，没有运行这些项目的测试、容器或线上模型。
 

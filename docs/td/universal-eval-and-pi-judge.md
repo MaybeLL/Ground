@@ -3,7 +3,7 @@
 - 状态：已接受并落地（`M2-a`–`M2-d` 评测主链路已实现并通过回归及 Apple Silicon Microsandbox 实测验证；日常开发验收门禁 `purpose: "gate"` 接入内置 Pi Judge 留待后续扩展，当前 `PiJudgeService` 专注 `purpose: "measure"` 评测闭环）
 - 日期：2026-12-06
 - 范围：解决 [愿景第二版](../vision.md) 中“通用 Agent 评测与 Coding 开发并重、直接建集/导入、内置轻量 Pi Agent Judge、质量与耗时/Token 统一对照”的设计缺口，在复用 v0.3.0 既有评测与制品骨架的前提下补齐闭环。
-- 关联文档：[项目愿景第二版](../vision.md)、[软件设计原则](../software-design.md)、[0003 重启校准](0003-vision-v2-restart.md)、[0005 SandboxRuntime v2 架构](0005-sandbox-runtime-v2-architecture.md)、[现有任务与标尺定义](../../typescript/src/work/domain/definitions.ts)、[现有评测集用例](../../typescript/src/work/application/evaluation-suites.ts)、[现有评分器定义](../../typescript/src/work/application/rule-definitions.ts)、[现有实验汇总](../../typescript/src/work/application/experiment-results.ts)、[现有 Provider 端口](../../typescript/src/work/ports/agent-provider.ts)。
+- 关联文档：[项目愿景第二版](../vision.md)、[软件设计原则](../software-design.md)、[决策 0007：内置 Pi Judge 边界](../decisions/0007-builtin-pi-judge-boundary.md)、[决策 0008：双源评测集与诚实对照](../decisions/0008-dual-source-suites-and-honest-comparison.md)、[SandboxRuntime v2 方案](sandbox-runtime-v2.md)、[现有任务与标尺定义](../../typescript/src/work/domain/definitions.ts)、[现有评测集用例](../../typescript/src/work/application/evaluation-suites.ts)、[现有评分器定义](../../typescript/src/work/application/rule-definitions.ts)、[现有实验汇总](../../typescript/src/work/application/experiment-results.ts)、[现有 Provider 端口](../../typescript/src/work/ports/agent-provider.ts)。
 
 ## 1. 现状盘点与核心缺口
 
@@ -109,7 +109,7 @@ export interface OutputSlot {
 - **标准无界面调用**：
   `pi --print --mode json --offline --no-extensions --no-mcp --no-skills --no-context-files [--provider P --model M] [--tools ... | --no-tools] <prompt>`
 - **严格隔离与防挂起**：
-  - 配合 [0005 架构](0005-sandbox-runtime-v2-architecture.md)，所有无界面执行强制 `.stdinNull()`；
+  - 配合 [SandboxRuntime v2 方案](sandbox-runtime-v2.md)，所有无界面执行强制 `.stdinNull()`；
   - 强制 `--offline --no-extensions --no-mcp --no-skills --no-context-files`，防止宿主机或工作区内的隐式插件/上下文文件污染评测对照变量（需要测特定 Skill 时由实验配置显式注入 `--skill <path>`）。
 - **结构化轨迹与用量解码**：解析 Pi JSONL 事件流（`session`、`message_start`/`message_end`、`tool_execution_start`/`tool_execution_end`、`turn_end`、`agent_settled`），提取最终回复与每轮 `usage`。
 
@@ -126,7 +126,7 @@ export interface OutputSlot {
 2. **可复现元数据固定**：每次 Agent Judge 评分都在 `GradingRecord` 中固定记录 `judgeProvider`、`judgeModel`、`rubricDigest`、`judgeIsolation` 以及 Judge 自身的原始轨迹、耗时和 Token 用量。
 3. **结构化裁决校验**：Judge 输出必须通过严格 Schema 校验（`criteria` 逐条结论 + 证据，或 `category` 必须命中声明类别 + 依据，或 `numeric` 落在 `[min, max]` + 依据）；解析失败或格式违规记为 `indeterminate` / grader fault，绝不降级成默认通过。
 4. **严守独立性与非目标边界**：日常开发验收仍严格遵循盲验冻结协议（`blind → freeze → reconcile → submit`），且评测与验收阶段均严禁人工介入；内置 Pi 能力只服务于独立验收与评测评分，不演变成 Grounds 自研的通用日常开发 Coding Agent。
-5. **增量演进（见 [0007 决策记录](0007-runtime-cutover-schema3-and-eval-refinements.md)）**：评测评分器默认不读取被测 Agent 过程轨迹，支持显式 `includeTrace: "none" | "events" | "raw"` 开关按需评审工具调用过程；容器只读档支持三层 `pi` 供给策略（默认只读挂载锁定纯 JS bundle 至 `node:22-alpine`，同时支持自定义镜像与 `GROUNDS_PI_CLI` 覆盖）。
+5. **增量演进（见 [主干切流与 Schema 3 方案](runtime-cutover-and-schema3.md)）**：评测评分器默认不读取被测 Agent 过程轨迹，支持显式 `includeTrace: "none" | "events" | "raw"` 开关按需评审工具调用过程；容器只读档支持三层 `pi` 供给策略（默认只读挂载锁定纯 JS bundle 至 `node:22-alpine`，同时支持自定义镜像与 `GROUNDS_PI_CLI` 覆盖）。
 
 ## 5. 耗时与 Token 成本采集及跨批次对照（`experiment compare`）
 

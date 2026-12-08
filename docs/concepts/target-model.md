@@ -2,10 +2,10 @@
 
 - 版本：R3，日期 2026-12-07。
 - 状态：**已确认，主体已实现**。
-  - R1/R2 演进脉络（2026-11-02）：基于 [0001 决策记录](../decisions/0001-unified-agent-evaluation.md) 的 D129–D149 形成代码任务目标模型，已在 v0.3.0 交付主体骨架。
-  - R3 增量修订（2026-12-04–2026-12-07）：整合 [0003 愿景第二版](../decisions/0003-vision-v2-restart.md)、[0004 运行时选型](../decisions/0004-sandbox-runtime-selection.md)、[0005 SandboxRuntime v2 与介入架构](../decisions/0005-sandbox-runtime-v2-architecture.md)、[0006 通用评测与内置 Pi Judge](../decisions/0006-universal-eval-and-pi-judge.md) 及 [0007 Schema 3 / Host 运行时 / Trace 开关 / 主干切流](../decisions/0007-runtime-cutover-schema3-and-eval-refinements.md)，大部分核心能力已落地并通过验证；待实现与待复测项见第 9、11 节。
-- 前提：本文以 [项目愿景与核心原则](../vision.md)（第二版，2026-12-07）为前提；当前代码结构与存储细节见 [架构文档](../architecture.md)。
-- 用途：一份可单独阅读的当前目标模型。与 [0001 决策记录](../decisions/0001-unified-agent-evaluation.md) 中的旧决策冲突时以本文为准；0003–0007 记录了各项 v2 增量的取舍与模块细化。
+  - R1/R2 演进脉络（2026-11-02）：基于 D129–D149 形成代码任务目标模型，已在 v0.3.0 交付主体骨架（见 [v0.3 实现方案](../td/v0.3-code-task-implementation-plan.md)）。
+  - R3 增量修订（2026-12-04–2026-12-07）：整合愿景第二版与 [SandboxRuntime v2 方案](../td/sandbox-runtime-v2.md)、[通用评测与 Pi Judge 方案](../td/universal-eval-and-pi-judge.md)、[主干切流与 Schema 3 方案](../td/runtime-cutover-and-schema3.md)，大部分核心能力已落地并通过验证；待实现与待复测项见第 9、11 节。
+- 前提：本文以 [项目愿景与核心原则](../vision.md)（第二版，2026-12-07）为前提；单点硬约束见 [设计约束索引](../decisions/README.md)，当前代码结构与存储细节见 [架构文档](../architecture.md)。
+- 用途：一份可单独阅读的当前统一领域与应用模型；具体单点约束以 [docs/decisions/](../decisions/README.md) 为准，详细接口与实施切片见 [docs/td/](../td/README.md)。
 
 ## 1. 一页结论
 

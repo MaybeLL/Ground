@@ -3,7 +3,7 @@
 - 状态：已接受并落地（2026-12-07 `S1`–`S4` 核心能力已实现并通过 SQLite / Microsandbox / Docker / Host 实测验证；`.grounds/defaults.json` 与 `grounds eval run` 便捷封装及 MySQL/PostgreSQL/Linux KVM 实机验证留待后续补充）
 - 日期：2026-12-07
 - 范围：记录 2026-12-07 核心领域设计对齐后确认的 5 项架构与体验决策，以及对 [愿景第二版](../vision.md) 中宿主机模式表述的微调依据。
-- 关联文档：[项目愿景第二版](../vision.md)、[架构文档](../architecture.md)、[0005 SandboxRuntime v2 架构](0005-sandbox-runtime-v2-architecture.md)、[0006 通用评测与 Pi Judge 闭环](0006-universal-eval-and-pi-judge.md)。
+- 关联文档：[项目愿景第二版](../vision.md)、[架构文档](../architecture.md)、[SandboxRuntime v2 方案](sandbox-runtime-v2.md)、[通用评测与 Pi Judge 方案](universal-eval-and-pi-judge.md)、[设计约束索引](../decisions/README.md)。
 
 ## 1. 决策汇总
 

@@ -12,7 +12,8 @@ Documentation is shared project context for people and maintenance agents. Write
 | docs/concepts/ | Current business terms, relationships, rules, and exceptions |
 | docs/architecture.md | Current implementation structure, dependencies, boundaries, and source entry points |
 | Module maintenance guides | Local responsibilities, modification guidance, and validation |
-| docs/decisions/ | Significant choices, reasons, alternatives, and replacement history |
+| docs/decisions/ | Short, single-constraint design rules (≤ 1000 chars each) that agents scan before proposing or implementing changes |
+| docs/td/ | Detailed technical designs (module interfaces, storage schemas, sliced implementation & verification plans) |
 | Source, schemas, and tests | Interface definitions, implementation, and behavior evidence |
 | docs/research/ | Investigations and proposals, not automatically adopted policy |
 | plugins/grounds/ | Product skills for agents using Grounds |
@@ -42,7 +43,7 @@ Ship affected documentation with its implementation. In the PR or handoff, ident
 
 Concepts and architecture describe current behavior and intended guarantees, with known discrepancies explicitly identified. Do not silently change an accepted rule to match a bug in the implementation.
 
-Each decision records its status (proposed, accepted, superseded, or rejected), date, scope, context, choice, significant alternatives, consequences, and relevant implementation/validation references. For an accepted but unimplemented choice, state that implementation is pending; acceptance alone does not establish current behavior. Superseded decisions link to their replacement. Maintain a concise decision index when the first record is added.
+Each decision in `docs/decisions/` captures **one binding constraint (≤ 1000 chars)** with four concise parts: metadata (status, date, scope, related links), the constraint & forbidden boundaries, rationale/tradeoffs, and conditions under which it may be broken. Before designing or implementing a requirement, agents scan `docs/decisions/README.md` and align explicitly with the user on which constraints are followed, broken (requiring approval), or newly added. Detailed module designs, interfaces, and implementation slices belong in `docs/td/`, not in `docs/decisions/`. Superseded decisions link to their replacement. Maintain a concise index in `docs/decisions/README.md`.
 
 When a decision is implemented, update the current concept or architecture description so readers need not reconstruct current rules from historical records. Correct factual errors transparently; do not rewrite old rationale to hide that a decision changed.
 

@@ -2,7 +2,7 @@
 
 - 地位：**本项目的最高纲领。** 产品定位、核心价值、衍生设计约束和非目标以本文为准；所有设计（决策记录、目标模型、实现方案、模块设计）都以本文为前提。
 - 维护：修改本文须经项目负责人明确确认，并在相应决策记录中写明修改原因与影响。设计与本文冲突时，要么调整设计，要么先修订本文，不允许两者长期并存。
-- 最近更新：2026-12-07，第二版（增量校准）。首版依据见 [0001 决策记录](decisions/0001-unified-agent-evaluation.md) 的 D145，第二版修订依据见 [0003 决策记录](decisions/0003-vision-v2-restart.md)，宿主机一等评测模式微调见 [0007 决策记录](decisions/0007-runtime-cutover-schema3-and-eval-refinements.md)。
+- 最近更新：2026-12-07，第二版（增量校准）。对应约束见 [设计约束索引](decisions/README.md)，详细技术方案见 [技术方案索引](td/README.md)。
 
 ## 1. 一句话定位
 
@@ -57,12 +57,12 @@
 
 ## 7. 与现有设计及 v0.3.0 实现的差距
 
-2026-11-09 发布的 v0.3.0 已按 [0002 实现方案](decisions/0002-implementation-plan.md) 完成了面向代码任务的 P0–P5 主体骨架（详见 [架构文档](architecture.md)）。本文第二版确立后，现有设计与实现存在以下明确差距，需按后续设计与实施计划逐项收敛，完成后从本节移除对应条目：
+2026-11-09 发布的 v0.3.0 已按 [v0.3 实现方案](td/v0.3-code-task-implementation-plan.md) 完成了面向代码任务的 P0–P5 主体骨架（详见 [架构文档](architecture.md)）。本文第二版确立后，现有设计与实现存在以下明确差距，需按后续设计与实施计划逐项收敛，完成后从本节移除对应条目：
 
 | 差距 | 目标方向 | 状态 |
 | --- | --- | --- |
-| 交付、归档与评测材料强绑 Git 仓库和远端标签 | 泛化为通用任务与交付物模型，使代码、问答、知识检索、文档同等成为一等公民，非代码任务不依赖 Git 归档 | 已完成 `M2-b`（`final-message`、`grounds.evaluation-suite/v2`、`grounds suite import` 与零 Git 非代码实验链路，见 [0006](decisions/0006-universal-eval-and-pi-judge.md)） |
-| 托管容器执行仅支持无界面一次性运行，且日常开发曾以宿主机为主路径 | 升级为本地容器优先的开发闭环：默认两端参与无需频繁介入，同时提供可控、可留痕的容器与 Agent 介入能力 | 模块 1（`M1-a`–`M1-d`）已落地 macOS 验证（[0005](decisions/0005-sandbox-runtime-v2-architecture.md)）；主执行循环切流与 `host` 一等支持见 [0007](decisions/0007-runtime-cutover-schema3-and-eval-refinements.md) |
-| 评测偏重代码历史沉淀，缺少开箱可用的内置 Agent Judge 与通用评测闭环 | 补齐直接建集/导入、内置轻量 Agent Judge（如 Pi Agent）、以及面向代码与通用任务的质量/耗时/Token 统一对照体验 | 已完成 `M2-a`–`M2-d` 核心闭环（[0006](decisions/0006-universal-eval-and-pi-judge.md)）；`includeTrace` 与 Pi bundle 自动挂载见 [0007](decisions/0007-runtime-cutover-schema3-and-eval-refinements.md) |
+| 交付、归档与评测材料强绑 Git 仓库和远端标签 | 泛化为通用任务与交付物模型，使代码、问答、知识检索、文档同等成为一等公民，非代码任务不依赖 Git 归档 | 已完成 `M2-b`（`final-message`、`grounds.evaluation-suite/v2`、`grounds suite import` 与零 Git 非代码实验链路，见 [通用评测与 Pi Judge 方案](td/universal-eval-and-pi-judge.md)） |
+| 托管容器执行仅支持无界面一次性运行，且日常开发曾以宿主机为主路径 | 升级为本地容器优先的开发闭环：默认两端参与无需频繁介入，同时提供可控、可留痕的容器与 Agent 介入能力 | 模块 1（`M1-a`–`M1-d`）已落地 macOS 验证（[SandboxRuntime v2 方案](td/sandbox-runtime-v2.md)）；主执行循环切流与 `host` 一等支持见 [主干切流与 Schema 3 方案](td/runtime-cutover-and-schema3.md) |
+| 评测偏重代码历史沉淀，缺少开箱可用的内置 Agent Judge 与通用评测闭环 | 补齐直接建集/导入、内置轻量 Agent Judge（如 Pi Agent）、以及面向代码与通用任务的质量/耗时/Token 统一对照体验 | 已完成 `M2-a`–`M2-d` 核心闭环（[通用评测与 Pi Judge 方案](td/universal-eval-and-pi-judge.md)）；`includeTrace` 与 Pi bundle 自动挂载见 [主干切流与 Schema 3 方案](td/runtime-cutover-and-schema3.md) |
 | 缺少面向人的本地 Web 工作台 | 建设与 CLI 同源的本地 Web 页面（`grounds ui`），承载多容器看板、介入入口、契约与验收裁决、评测对比视图 | 愿景已确认，待设计与实现 |
-| 历史设计文档（0001 目标模型、0002 实现方案）仍以第一版愿景与纯代码路径为主线 | 以本文与 [0003 决策记录](decisions/0003-vision-v2-restart.md) 为前提，后续针对上述四项差距形成增量设计与实施计划 | [目标模型](concepts/target-model.md) 已迁至 `docs/concepts/` 并修订为 R3（对齐 0003–0007）；[0002 实现方案](decisions/0002-implementation-plan.md) 仍保留为 v0.3.0 代码主干基线 |
+| 历史设计文档（目标模型、决策与方案）曾以第一版愿景与纯代码路径为主线 | 按本文建立精简的单点设计约束与独立技术方案目录 | 已完成：[目标模型](concepts/target-model.md) 升级为 R3，单点设计约束收敛至 [decisions](decisions/README.md)，详细方案迁入 [td](td/README.md) |
