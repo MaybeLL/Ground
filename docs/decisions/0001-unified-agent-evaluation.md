@@ -5,13 +5,13 @@
 - 范围：记录 Grounds 统一任务执行与评测内核形成过程中的关键决策（D1–D150）及其取舍理由。
 - 现行权威入口：
   - 最高纲领与产品定位：[项目愿景与核心原则](../vision.md)（第二版）
-  - 现行统一目标模型：[0001 目标模型（R3）](0001-target-model.md)（与本文历史条目冲突时以 R3 及后续 ADR 为准）
+  - 现行统一目标模型：[目标模型（R3）](../concepts/target-model.md)（与本文历史条目冲突时以 R3 及后续 ADR 为准）
   - v2 增量选型与模块设计：[0003](0003-vision-v2-restart.md)、[0004](0004-sandbox-runtime-selection.md)、[0005](0005-sandbox-runtime-v2-architecture.md)、[0006](0006-universal-eval-and-pi-judge.md)、[0007](0007-runtime-cutover-schema3-and-eval-refinements.md)
   - 现行代码结构与存储实现：[架构文档](../architecture.md)
 
 ## 1. 长期保留的核心设计原则（D1–D128 精炼）
 
-以下原则在后续 R1/R2/R3 演进中保持有效；现行结构与不变量见 [0001 目标模型（R3）](0001-target-model.md)。
+以下原则在后续 R1/R2/R3 演进中保持有效；现行结构与不变量见 [目标模型（R3）](../concepts/target-model.md)。
 
 ### 1.1 架构边界与版本化定义
 - **D1（先归档再判成功）**：模型结束或进程退出不等于执行成功；成功必须以交付物与要求轨迹取得归档回执为前提。
@@ -37,7 +37,7 @@
 
 ### 1.5 环境治理与已被取代的早期条目
 - **D28–D37 / D77–D79 / D91（统一环境治理）**：开发与评测共享统一环境模型与租约互斥，不同 `TaskRun` 默认隔离可写空间；实验不接受临时覆盖环境，但在 `ExperimentPlan` 创建时冻结自动解析出的环境表。
-- **已被后续修订取代的早期条目**：D7/D61 中有状态的 `EvalRun`、D34/D37 中独立的 `EnvironmentInstance`、D69–D71 中一期单一 Pi Durable 内核方案、D80–D89/D94–D109/D112–D128 中六态 `TaskRun` 与 `Verification` / `CodeWorkspace` 过渡结构，均已由下方 D129–D149 及 [0003](0003-vision-v2-restart.md)–[0007](0007-runtime-cutover-schema3-and-eval-refinements.md) 收敛或取代，详见 [0001 目标模型（R3）第 10 节](0001-target-model.md#10-决策演进与受影响的旧决策)。
+- **已被后续修订取代的早期条目**：D7/D61 中有状态的 `EvalRun`、D34/D37 中独立的 `EnvironmentInstance`、D69–D71 中一期单一 Pi Durable 内核方案、D80–D89/D94–D109/D112–D128 中六态 `TaskRun` 与 `Verification` / `CodeWorkspace` 过渡结构，均已由下方 D129–D149 及 [0003](0003-vision-v2-restart.md)–[0007](0007-runtime-cutover-schema3-and-eval-refinements.md) 收敛或取代，详见 [目标模型（R3）第 10 节](../concepts/target-model.md#10-决策演进与受影响的旧决策)。
 
 ## 2. 关键架构转折与里程碑决策（D129–D150）
 

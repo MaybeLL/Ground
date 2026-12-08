@@ -3,7 +3,7 @@
 - 状态：已接受（方向与约束已确认；对应的四项差距设计与实现待展开）
 - 日期：2026-12-04
 - 范围：修订 [项目愿景与核心原则](../vision.md) 至第二版，明确重启后的产品定位、核心价值、衍生设计约束、非目标，以及与 v0.3.0 现状的差距。
-- 关联文档：[项目愿景与核心原则](../vision.md)、[0001 决策记录](0001-unified-agent-evaluation.md)、[0001 目标模型](0001-target-model.md)、[0002 实现方案](0002-implementation-plan.md)、[架构文档](../architecture.md)。
+- 关联文档：[项目愿景与核心原则](../vision.md)、[0001 决策记录](0001-unified-agent-evaluation.md)、[目标模型](../concepts/target-model.md)、[0002 实现方案](0002-implementation-plan.md)、[架构文档](../architecture.md)。
 
 ## 1. 背景
 
@@ -46,7 +46,7 @@ Grounds 在 2026-11-02 确立了首版愿景，并于 2026-11-09 发布了 v0.3.
   2. 将容器托管执行升级为“默认两端自主闭环 + 兜底可控介入与留痕”的容器开发体验；
   3. 补齐通用评测直接建集、内置轻量 Agent Judge（如 Pi Agent）及质量/耗时/Token 统一对比闭环；
   4. 建设与 CLI 同源的本地 Web 工作台（`grounds ui`）。
-- 历史文档 [0001 目标模型](0001-target-model.md) 与 [0002 实现方案](0002-implementation-plan.md) 继续作为 v0.3.0 已落地代码路径的设计依据；后续展开上述四项能力时，须以 [vision.md](../vision.md) 第二版和本决策为准，不得继续强化与新约束冲突的假设（例如将新能力写死在 Git 交付或不可介入的容器模型上）。
+- 历史文档 [目标模型](../concepts/target-model.md) 与 [0002 实现方案](0002-implementation-plan.md) 继续作为 v0.3.0 已落地代码路径的设计依据；后续展开上述四项能力时，须以 [vision.md](../vision.md) 第二版和本决策为准，不得继续强化与新约束冲突的假设（例如将新能力写死在 Git 交付或不可介入的容器模型上）。
 
 ## 5. 验证与跟进
 

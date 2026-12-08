@@ -1,6 +1,6 @@
 # Architecture
 
-Current implementation structure and storage boundaries. Product meaning lives in [vision](vision.md) and the [target model](decisions/0001-target-model.md); the [implementation plan](decisions/0002-implementation-plan.md) says what is built and in which order. This page describes only what exists in the source today.
+Current implementation structure and storage boundaries. Product meaning lives in [vision](vision.md) and the [target model](concepts/target-model.md); the [implementation plan](decisions/0002-implementation-plan.md) says what is built and in which order. This page describes only what exists in the source today.
 
 ## The work model (`typescript/src/work/`)
 
