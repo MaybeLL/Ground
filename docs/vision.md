@@ -64,5 +64,5 @@
 | 交付、归档与评测材料强绑 Git 仓库和远端标签 | 泛化为通用任务与交付物模型，使代码、问答、知识检索、文档同等成为一等公民，非代码任务不依赖 Git 归档 | 已完成 `M2-b`（`final-message`、`grounds.evaluation-suite/v2`、`grounds suite import` 与零 Git 非代码实验链路，见 [通用评测与 Pi Judge 方案](td/universal-eval-and-pi-judge.md)） |
 | 托管容器执行仅支持无界面一次性运行，且日常开发曾以宿主机为主路径 | 升级为本地容器优先的开发闭环：默认两端参与无需频繁介入，同时提供可控、可留痕的容器与 Agent 介入能力 | 模块 1（`M1-a`–`M1-d`）已落地 macOS 验证（[SandboxRuntime v2 方案](td/sandbox-runtime-v2.md)）；主执行循环切流与 `host` 一等支持见 [主干切流与 Schema 3 方案](td/runtime-cutover-and-schema3.md) |
 | 评测偏重代码历史沉淀，缺少开箱可用的内置 Agent Judge 与通用评测闭环 | 补齐直接建集/导入、内置轻量 Agent Judge（如 Pi Agent）、以及面向代码与通用任务的质量/耗时/Token 统一对照体验 | 已完成 `M2-a`–`M2-d` 核心闭环（[通用评测与 Pi Judge 方案](td/universal-eval-and-pi-judge.md)）；`includeTrace` 与 Pi bundle 自动挂载见 [主干切流与 Schema 3 方案](td/runtime-cutover-and-schema3.md) |
-| 缺少面向人的本地 Web 工作台 | 建设与 CLI 同源的本地 Web 页面（`grounds ui`），承载多容器看板、介入入口、契约与验收裁决、评测对比视图 | 愿景已确认，待设计与实现 |
+| 缺少面向人的本地 Web 工作台 | 建设与 CLI 同源的本地 Web 页面（`grounds ui`），承载多容器看板、介入入口、契约与验收裁决、评测对比视图 | 已完成 `M3-a`–`M3-d`（本地 `127.0.0.1` 工作台、评测与对照实验室、Git Diff、`xterm.js` 容器终端、Quick Run 与 npm 打包验收，见 [本地 Web 工作台方案](td/local-web-workbench.md) 与 [约束 0011](decisions/0011-local-web-ui-boundary.md)） |
 | 历史设计文档（目标模型、决策与方案）曾以第一版愿景与纯代码路径为主线 | 按本文建立精简的单点设计约束与独立技术方案目录 | 已完成：[目标模型](concepts/target-model.md) 升级为 R3，单点设计约束收敛至 [decisions](decisions/README.md)，详细方案迁入 [td](td/README.md) |

@@ -8,6 +8,7 @@ import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SQLStore } from "../../../sql-store.js";
 import { handleApiRequest, sendError, type WorkbenchApp } from "./api-routes.js";
+import { attachPtyWebSocketHandler } from "./pty-ws.js";
 import {
   generateSessionToken,
   isRequestAuthenticated,
@@ -181,6 +182,12 @@ export async function startWorkbenchServer(options: WorkbenchServerOptions): Pro
     });
   });
 
+  const ptyBridge = attachPtyWebSocketHandler(server, {
+    app: options.app,
+    token,
+    getPort: () => boundPort,
+  });
+
   await new Promise<void>((ok, reject) => {
     server.once("error", reject);
     server.listen(requestedPort, "127.0.0.1", () => {
@@ -200,9 +207,11 @@ export async function startWorkbenchServer(options: WorkbenchServerOptions): Pro
     url,
     authUrl,
     server,
-    close: () =>
-      new Promise<void>((ok, reject) => {
+    close: async () => {
+      await ptyBridge.closeAll();
+      await new Promise<void>((ok, reject) => {
         server.close(err => (err ? reject(err) : ok()));
-      }),
+      });
+    },
   };
 }

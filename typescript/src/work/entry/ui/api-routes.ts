@@ -19,6 +19,7 @@ import type { JudgeIsolationMode, PiSourcePolicy, TraceInclusion } from "../../a
 import type { QuickRunWorkflow } from "../../driver/quick-run.js";
 import type { SandboxV2TaskRunner } from "../../driver/sandbox-v2-task-runner.js";
 import { parseSuiteImportText } from "../suite-import.js";
+import { loadRunGitDiff } from "./git-diff.js";
 
 export interface WorkbenchApp extends WorkApplication {
   readonly v2Driver: SandboxV2TaskRunner;
@@ -413,6 +414,17 @@ export async function handleApiRequest(
         byteLength: fileRes.value.byteLength,
         text,
       });
+      return true;
+    }
+
+    if (method === "GET" && (params = matchPath(pathname, "/api/runs/:runId/diff"))) {
+      const detail = await deps.app.workbench.inspectRunDetail(params.runId!);
+      if (!detail.ok) {
+        sendOutcome(res, detail);
+        return true;
+      }
+      const repoParam = url.searchParams.get("repo") ?? undefined;
+      sendOutcome(res, await loadRunGitDiff(detail.value, deps.cwd, repoParam));
       return true;
     }
 
