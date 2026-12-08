@@ -4,7 +4,7 @@ All decisions build on the [project vision](../vision.md). Decision status descr
 
 | Decision | Status | Implementation |
 | --- | --- | --- |
-| [0001 — 通用 Agent 评测：开发共识与实施依据](0001-unified-agent-evaluation.md) | Accepted direction; maintained as discussion evolves | v0.3.0 covers code-task P0–P5 backbone; v2 gaps tracked in 0003 |
+| [0001 — 通用 Agent 评测：开发共识与关键决策归档](0001-unified-agent-evaluation.md) | Accepted & archived (D1–D150 rationale; current rules in R3 target model & 0003–0007) | Core model implemented in v0.3.0 + 0004–0007; standalone `env` (D150) pending independent review |
 | [0001 — 通用 Agent 执行与评测：目标模型（R3）](0001-target-model.md) | Accepted (D129–D149 + 0003–0007); current consolidated target model | Core implemented (v0.3.0 + 0004–0007); `grounds ui`, gate Pi Judge & Linux KVM pending |
 | [0002 — 通用 Agent 执行与评测：实现方案](0002-implementation-plan.md) | Accepted (second edition) | P0–P5 backbone shipped in v0.3.0; superseded in part by vision v2 gaps |
 | [0003 — 重启校准：愿景第二版与核心设计约束](0003-vision-v2-restart.md) | Accepted direction (2026-12-04) | Pending; four v2 gaps tracked in [vision.md](../vision.md#7-与现有设计及-v030-实现的差距) |
