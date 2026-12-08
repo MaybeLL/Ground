@@ -60,12 +60,16 @@ export async function probeMicrosandbox(): Promise<MicrosandboxProbe> {
       return { available: false, reason: "microsandbox requires Apple Silicon (arm64) on macOS" };
     }
     try {
-      const hvSupport = execFileSync("sysctl", ["-n", "kern.hv_support"], { encoding: "utf8" }).trim();
+      const hvSupport = execFileSync("/usr/sbin/sysctl", ["-n", "kern.hv_support"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      }).trim();
       if (hvSupport !== "1") {
-        return { available: false, reason: "microsandbox requires macOS Hypervisor.framework support (kern.hv_support=1)" };
+        return { available: false, reason: `microsandbox requires macOS Hypervisor.framework support (kern.hv_support=${hvSupport || "0"})` };
       }
-    } catch {
-      // If sysctl cannot be queried, defer to SDK availability.
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      return { available: false, reason: `microsandbox requires macOS Hypervisor.framework support (kern.hv_support unavailable: ${detail})` };
     }
   } else if (process.platform === "linux") {
     try {
