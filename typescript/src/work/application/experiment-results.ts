@@ -1,6 +1,7 @@
 import {selectCaseTarget,verifiedArtifact} from "./artifacts.js";
 import {adoptGrading, digestOf, gradingNotStarted, isTerminal, materialsFingerprint, type Grade} from "../domain/index.js";
 import {completionAt, readExperiment, type ExperimentPlan} from "./experiment-plans.js";
+import {workerTraceMaterials} from "./grading.js";
 import {fail, succeed} from "./outcome.js";
 import type {RequestContext} from "./requests.js";
 
@@ -61,7 +62,7 @@ export class ExperimentResults {
         else if (run.failure?.class === "infrastructure") counts.executionErrors++;
         else counts.failed++;
         const history = await r.gradings.listForMember(id,member.caseKey,member.repeatIndex);
-        const selection=await selectCaseTarget(r,run,item.source.artifactSlot,this.ctx.hash);
+        const selection=await selectCaseTarget(r,run,item.artifactSlot ?? item.source?.artifactSlot,this.ctx.hash);
         // A completed grading keeps its exact target even if the backing
         // archive later disappears. The member manifest still pins its receipt.
         const target=selection.item ?? (selection.unknown ? run?.manifest?.items.find(entry=>{
@@ -73,11 +74,15 @@ export class ExperimentResults {
         const targets = target && identity?.ok ? [target.type + ":" + target.id + ":" + identity.value] : [];
         const requirements = [];
         for (const required of item.requirements) {
-          const digest = digestOf(required.materials,this.ctx.hash);
+          const traceMats = required.includeTrace && required.includeTrace !== "none" && run
+            ? await workerTraceMaterials(r, run, required.includeTrace)
+            : [];
+          const effectiveMaterials = traceMats.length ? [...required.materials, ...traceMats] : required.materials;
+          const digest = digestOf(effectiveMaterials,this.ctx.hash);
           if (!digest.ok) return fail("conflict","invalid frozen materials");
           const slot = {experimentRunId:id,caseKey:member.caseKey,repeatIndex:member.repeatIndex,requirementKey:required.key,
             graderRevisionId:required.grader.revisionId,targets,materialsDigest:digest.value};
-          const adoption = adoptGrading(history,slot,materialsFingerprint(required.materials));
+          const adoption = adoptGrading(history,slot,materialsFingerprint(effectiveMaterials));
           const adopted = history.find(g=>g.id === adoption.adopted);
           requirements.push({key:required.key,...adoption,...(!adoption.attempts ? {notStarted:(unavailable ? "target-unavailable" : run?.status==="delivered" && !target ? "target-missing" : gradingNotStarted(batch,member,run)) ?? (batch.cancelIntent ? "batch-cancelled" : "not-scheduled")} : {}),...(adopted ? {grade:adopted.grade} : {})});
           const groupId = JSON.stringify([required.key,required.grader.revisionId,required.scale]);

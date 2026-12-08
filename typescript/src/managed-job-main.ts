@@ -43,19 +43,48 @@ async function supervise(job: HostJob, name: string, observeOnly: boolean) {
       return;
     }
     const test = job.kind === "test-grading" || job.kind==="agent-grading";
+    const useV2Worker = !test && await app.v2Driver.supports(job.runId);
+    const isBuiltinPiJudge = test && await (async () => {
+      const ctx = await app.tests.context(job.executionId);
+      return ctx.ok && "builtin" in ctx.value.grader && ctx.value.grader.builtin === "pi-judge";
+    })();
     const status = async () => {
       if (test) {
         const current = await app.tests.context(job.executionId);
         if (!current.ok || current.value.plan.runId !== job.runId) throw new Error("evaluator job identity changed");
         return {cancelled:!!current.value.grading.cancelIntent || current.value.grading.status === "cancelled",
-          stopped:current.value.sandbox?.phase === "released"};
+          stopped: isBuiltinPiJudge ? current.value.grading.status !== "running" : current.value.sandbox?.phase === "released"};
       }
       const current = await app.workers.context(job.runId);
       if (!current.ok || current.value.exec.id !== job.executionId) throw new Error("worker execution identity changed");
       return {cancelled:!!current.value.run.cancelIntent || current.value.run.status === "cancelled",
         stopped:["verified","idle"].includes(current.value.exec.stop)};
     };
-    const drive = (live:boolean) => test ? app.testDriver.drive(job.executionId,live) : app.driver.drive(job.runId,live);
+    const drive = async (live:boolean) => {
+      if (isBuiltinPiJudge) {
+        const current = await app.tests.context(job.executionId);
+        if (!current.ok) return current;
+        if (current.value.grading.status !== "running") return { ok: true as const, value: { state: "terminal" as const, providerStopped: true } };
+        if (!live) return { ok: true as const, value: { state: "awaiting-resume" as const, providerStopped: true, detail: "pi judge requires explicit resume" } };
+        if (!app.piJudge) return { ok: true as const, value: { state: "blocked" as const, detail: "built-in pi judge is unavailable" } };
+        const res = await app.piJudge.run({ gradingId: job.executionId });
+        if (!res.ok) return { ok: true as const, value: { state: "blocked" as const, detail: res.error.message, providerStopped: true } };
+        return { ok: true as const, value: { state: "terminal" as const, providerStopped: true } };
+      }
+      if (test) return app.testDriver.drive(job.executionId, live);
+      if (useV2Worker) {
+        const current = await app.workers.context(job.runId);
+        if (!current.ok) return current;
+        if (["delivered", "failed", "cancelled"].includes(current.value.run.status)) {
+          return { ok: true as const, value: { state: "terminal" as const, providerStopped: true } };
+        }
+        if (!live) return { ok: true as const, value: { state: "awaiting-resume" as const, providerStopped: true, detail: "v2 worker requires explicit resume" } };
+        const res = await app.v2Driver.run({ runId: job.runId });
+        if (!res.ok) return { ok: true as const, value: { state: "blocked" as const, detail: res.error.message, providerStopped: true } };
+        return { ok: true as const, value: { state: "terminal" as const, providerStopped: true } };
+      }
+      return app.driver.drive(job.runId, live);
+    };
     const note = (state:string,detail?:string) => test ? app.tests.note(job.executionId,state,detail) : app.workers.note(job.runId,state,detail);
     await status();
     const slot = join(hostDirectory("slots"), job.executionId);

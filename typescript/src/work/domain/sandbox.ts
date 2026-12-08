@@ -1,4 +1,5 @@
 import { advance, conflict, firstInvalid, invalid, isId, isNonNegativeInteger, isText, isTimestamp, ok, reject, type Decision, type Id, type Result, type Timestamp, type Versioned } from "./kernel.js";
+import { isolationLevels, runtimeBackends, type IsolationLevel, type RuntimeBackend } from "./environment.js";
 import type { Retention } from "./task-run.js";
 
 export type OwnerRef = { readonly type: "task_run" | "grading_record"; readonly id: Id };
@@ -14,15 +15,33 @@ export interface Lease { readonly holder: OccupantRef; readonly token: number; r
 export interface Reservation { readonly operationId: Id; readonly kind: ReservationKind; readonly receiver?: Id; readonly ownerChanged: boolean; readonly at: Timestamp }
 export interface TransferRecord { readonly from: Id; readonly to: Id; readonly at: Timestamp }
 
+export interface SandboxLocation {
+  readonly hostId: string;
+  readonly daemonId: string;
+  /** Generalized runtime identity (e.g. "microsandbox-local" or Docker daemonId). */
+  readonly runtimeId?: string;
+}
+
+export const runtimeLocationId = (location: SandboxLocation): string => location.runtimeId ?? location.daemonId;
+
+export interface SandboxRuntimeInfo {
+  readonly instanceId: Id;
+  readonly environmentRevisionId: Id;
+  readonly setupAttempt?: Id;
+  readonly setupFailed?: true;
+  readonly backend?: RuntimeBackend;
+  readonly isolation?: IsolationLevel;
+}
+
 export interface Sandbox extends Versioned {
   readonly id: Id;
   readonly owner: OwnerRef;
   readonly retention: Retention;
-  readonly location?: { readonly hostId: string; readonly daemonId: string };
+  readonly location?: SandboxLocation;
   readonly phase: SandboxPhase;
   readonly workspace?: { readonly ref: Id; readonly origin: "own" | "borrowed" };
   /** The running resource (formerly a separate environment instance); one sandbox owns at most one. */
-  readonly runtime?: { readonly instanceId: Id; readonly environmentRevisionId: Id; readonly setupAttempt?: Id; readonly setupFailed?: true };
+  readonly runtime?: SandboxRuntimeInfo;
   readonly mounted: boolean;
   readonly lease?: Lease;
   /** Highest fencing token ever issued; tokens only grow. */
@@ -63,6 +82,8 @@ const isOccupant = (value: unknown): value is OccupantRef => {
   const o = value as OccupantRef;
   return !!o && typeof o === "object" && (o.type === "agent_execution" ? isId(o.id) : o.type === "command_step" && isId(o.gradingRecordId) && isNonNegativeInteger(o.ordinal));
 };
+const isWorkspaceRef = (value: unknown): value is Id =>
+  typeof value === "string" && value.length >= 1 && value.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(value);
 const gone = (s: Sandbox) => s.phase === "releasing" || s.phase === "released";
 
 export function requestSandbox(command: { location?: Sandbox["location"]; id: Id; owner: OwnerRef; retention: Retention; at: Timestamp }): Result<Decision<Sandbox, SandboxEvent>> {
@@ -72,9 +93,21 @@ export function requestSandbox(command: { location?: Sandbox["location"]; id: Id
   return ok({ state, events: [{ type: "requested", sandboxId: state.id, owner: state.owner, at: command.at }], outcome: undefined });
 }
 
-export function markReady(sandbox: Sandbox, command: { workspace: { ref: Id; origin: "own" | "borrowed" }; runtime?: { instanceId: Id; environmentRevisionId: Id }; at: Timestamp }): Step {
-  const bad = firstInvalid([["workspace", isId(command.workspace?.ref) && ["own", "borrowed"].includes(command.workspace.origin)],
-    ["runtime", command.runtime === undefined || (isId(command.runtime.instanceId) && isId(command.runtime.environmentRevisionId))], ["at", isTimestamp(command.at)]]);
+function isValidRuntimeDescriptor(runtime: SandboxRuntimeInfo | undefined): boolean {
+  if (runtime === undefined) return true;
+  if (!isId(runtime.instanceId) || !isId(runtime.environmentRevisionId)) return false;
+  if (runtime.backend !== undefined && !runtimeBackends.includes(runtime.backend)) return false;
+  if (runtime.isolation !== undefined && !isolationLevels.includes(runtime.isolation)) return false;
+  if ((runtime.backend !== undefined) !== (runtime.isolation !== undefined)) return false;
+  if (runtime.backend === "docker" && runtime.isolation !== "shared-kernel") return false;
+  if (runtime.backend === "host" && runtime.isolation !== "host") return false;
+  if (runtime.backend === "microsandbox" && runtime.isolation !== "microvm") return false;
+  return true;
+}
+
+export function markReady(sandbox: Sandbox, command: { workspace: { ref: Id; origin: "own" | "borrowed" }; runtime?: Pick<SandboxRuntimeInfo, "instanceId" | "environmentRevisionId" | "backend" | "isolation">; at: Timestamp }): Step {
+  const bad = firstInvalid([["workspace", isWorkspaceRef(command.workspace?.ref) && ["own", "borrowed"].includes(command.workspace.origin)],
+    ["runtime", isValidRuntimeDescriptor(command.runtime)], ["at", isTimestamp(command.at)]]);
   if (bad) return bad;
   if (sandbox.phase !== "preparing") return conflict(`a ${sandbox.phase} sandbox cannot become ready`);
   return advance(sandbox, { phase: "ready", workspace: command.workspace, ...(command.runtime ? { runtime: command.runtime } : {}), mounted: true, blockedReason: undefined },
@@ -83,7 +116,7 @@ export function markReady(sandbox: Sandbox, command: { workspace: { ref: Id; ori
 
 /** Preparation failed; whatever already exists, in particular the workspace, is kept. */
 export function markBlocked(sandbox: Sandbox, command: { reason: string; runtime?: Sandbox["runtime"]; workspace?: { ref: Id; origin: "own" | "borrowed" }; at: Timestamp }): Step {
-  const bad = firstInvalid([["reason", isText(command.reason, 1024)], ["workspace", command.workspace === undefined || (isId(command.workspace.ref) && ["own", "borrowed"].includes(command.workspace.origin))], ["at", isTimestamp(command.at)]]);
+  const bad = firstInvalid([["reason", isText(command.reason, 1024)], ["workspace", command.workspace === undefined || (isWorkspaceRef(command.workspace.ref) && ["own", "borrowed"].includes(command.workspace.origin))], ["at", isTimestamp(command.at)]]);
   if (bad) return bad;
   if (sandbox.phase !== "preparing") return conflict(`a ${sandbox.phase} sandbox cannot be blocked`);
   return advance(sandbox, { phase: "blocked", blockedReason: command.reason, ...(command.runtime ? {runtime:command.runtime} : {}), ...(command.workspace ? { workspace: command.workspace } : {}) },
@@ -262,5 +295,6 @@ export function sandboxViolations(s: Sandbox): string[] {
   if (s.reservation?.kind === "transfer" && s.reservation.ownerChanged && s.owner.id !== s.reservation.receiver) problems.push("a changed owner is the receiver");
   if (s.phase === "released" && (s.lease || s.reservation)) problems.push("a released sandbox has no lease or reservation");
   if (s.phase === "blocked" && !s.blockedReason) problems.push("a blocked sandbox says why");
+  if (s.runtime && !isValidRuntimeDescriptor(s.runtime)) problems.push("sandbox runtime backend and isolation level must be valid and consistent");
   return problems;
 }

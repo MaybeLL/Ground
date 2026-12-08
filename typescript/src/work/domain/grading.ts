@@ -2,6 +2,25 @@ import { advance, conflict, digestOf, firstInvalid, invalid, isDigest, isId, isN
 import { isRevisionRef, type GraderContent, type RevisionRef, type Scale } from "./definitions.js";
 import type { AcceptanceConclusion } from "./work.js";
 import { protocolStages, type CommandObservation, type ProtocolRecord, type ProtocolStage } from "./agent-execution.js";
+import { metricsViolations, type ExecutionMetrics } from "./metrics.js";
+import type { IsolationLevel, RuntimeBackend } from "./environment.js";
+
+export type JudgeIsolation = "container-readonly" | "text-no-tools";
+export interface JudgeMetadata {
+  readonly judgeProvider: string;
+  readonly judgeModel?: string;
+  readonly rubricDigest: Digest;
+  readonly judgeIsolation: JudgeIsolation;
+  readonly containerIsolation?: IsolationLevel;
+  readonly runtimeBackend?: RuntimeBackend;
+  readonly piSource?: "bundled" | "image" | "override";
+  readonly piVersion?: string;
+  readonly traceIncluded?: "none" | "events" | "raw";
+  readonly rationale?: string;
+  readonly evidence?: readonly string[];
+  readonly metrics?: ExecutionMetrics;
+  readonly traceDigest?: Digest;
+}
 
 export type Purpose = "gate" | "measure";
 export type TargetRef = { readonly type: "candidate" | "artifact" | "trajectory"; readonly id: Id; readonly digest: Digest };
@@ -98,6 +117,8 @@ export interface GradingRecord extends Versioned {
   readonly cancelIntent?: { readonly at: Timestamp };
   readonly grade?: Grade;
   readonly fault?: string;
+  /** Reproducible judge provenance and usage metadata recorded for Agent Judge gradings. */
+  readonly judgeMetadata?: JudgeMetadata;
   readonly lateRecords: readonly GradingLate[];
   readonly createdAt: Timestamp;
   readonly terminalAt?: Timestamp;
@@ -372,7 +393,7 @@ export function validateGradingSubmission(grade:Grade,g:GradingRecord,priorGates
   return valid.ok ? reuseIsSound(grade,g,priorGates) : valid;
 }
 
-export function submitGrade(g: GradingRecord, command: { grade: Grade; sessionId?: Id; at: Timestamp }, context: { priorGates?: readonly GradingRecord[] } = {}): Step {
+export function submitGrade(g: GradingRecord, command: { grade: Grade; sessionId?: Id; judgeMetadata?: JudgeMetadata; at: Timestamp }, context: { priorGates?: readonly GradingRecord[] } = {}): Step {
   if (!isTimestamp(command.at)) return invalid("at is required");
   if (isGradingTerminal(g)) return late(g, "grade", command.at, `grade submitted after the grading was ${g.status}`);
   if (g.evaluator?.kind === "external" && command.sessionId !== g.evaluator.sessionId) return reject("forbidden", "the session identity does not match the evaluator");
@@ -394,15 +415,15 @@ export function submitGrade(g: GradingRecord, command: { grade: Grade; sessionId
     if (g.commandSteps.some(s => s.state !== "stopped_result")) return conflict("every command must have stopped with a result");
   }
   if (g.evaluator?.kind === "agent" && !g.evaluatorStopped) return conflict("the evaluator's stop is not verified");
-  return advance(g, { ...base, status: "completed", grade: command.grade, terminalAt: command.at }, [...declared, { type: "completed", gradingId: g.id, at: command.at }], "applied");
+  return advance(g, { ...base, status: "completed", grade: command.grade, ...(command.judgeMetadata ? { judgeMetadata: command.judgeMetadata } : {}), terminalAt: command.at }, [...declared, { type: "completed", gradingId: g.id, at: command.at }], "applied");
 }
 
 /** The grader itself broke (not the thing being graded): never a score, never a quality verdict. */
-export function faultGrader(g: GradingRecord, command: { detail: string; at: Timestamp }): Step {
+export function faultGrader(g: GradingRecord, command: { detail: string; judgeMetadata?: JudgeMetadata; at: Timestamp }): Step {
   if (!isText(command.detail, 1024) || !isTimestamp(command.at)) return invalid("detail and at are required");
   if (isGradingTerminal(g)) return late(g, "fault", command.at, command.detail);
   if (g.cancelIntent) return settleCancel(g, {}, [], command.at, "cancel-wins");
-  return advance(g, { status: "grader_fault", fault: command.detail, terminalAt: command.at }, [{ type: "grader-fault", gradingId: g.id, at: command.at }], "applied");
+  return advance(g, { status: "grader_fault", fault: command.detail, ...(command.judgeMetadata ? { judgeMetadata: command.judgeMetadata } : {}), terminalAt: command.at }, [{ type: "grader-fault", gradingId: g.id, at: command.at }], "applied");
 }
 
 export function requestGradingCancel(g: GradingRecord, command: { at: Timestamp }): Step {
@@ -458,5 +479,12 @@ export function gradingViolations(g: GradingRecord): string[] {
   if (g.commandSteps.some((s, i) => s.ordinal !== i)) problems.push("command steps are numbered in sequence");
   if (g.commandSteps.filter(s => s.state === "running" || s.state === "stop_requested" || s.state === "stop_unknown").length > 1) problems.push("one command runs at a time");
   if (g.strategy !== "test" && g.commandSteps.length > 0) problems.push("only a test grader has command steps");
+  if (g.judgeMetadata) {
+    const jm = g.judgeMetadata;
+    if (!isText(jm.judgeProvider, 128)) problems.push("judgeMetadata requires a judgeProvider");
+    if (!isDigest(jm.rubricDigest)) problems.push("judgeMetadata requires a valid rubricDigest");
+    if (jm.judgeIsolation !== "container-readonly" && jm.judgeIsolation !== "text-no-tools") problems.push("judgeMetadata requires a valid judgeIsolation");
+    if (jm.metrics) problems.push(...metricsViolations(jm.metrics));
+  }
   return problems;
 }

@@ -1,6 +1,7 @@
 import { executeEnvironmentCommand } from "./env-cli.js";
 import {captureArtifactFile} from "./work/adapters/file-spool.js";
-import {existsSync, readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { writeConfig, configPath, defaultSQLitePath, loadConfig, networkPassword, validateConfig, type Config, type DatabaseConfig } from "./config.js";
@@ -13,7 +14,7 @@ import { installationStatus } from "./installation-status.js";
 import { cliVersion } from "./runtime-version.js";
 import { composeWork } from "./work/composition.js";
 import { managedAgentCapacity, setManagedAgentCapacity, notifyManaged, observeManagedHost, batchNotificationId, batchHostObservation } from "./managed-host-client.js";
-import { executeWorkCommand, WORK_GROUPS, WORK_WRITE_ACTIONS, workHelp } from "./work/entry/index.js";
+import { executeWorkCommand, startWorkbenchServer, WORK_GROUPS, WORK_WRITE_ACTIONS, workHelp } from "./work/entry/index.js";
 
 export interface Warning { code: string; message: string }
 export interface SuccessEnvelope { format: "patchledger.cli/v1"; ok: true; operation_id?: string; data: unknown; warnings: Warning[] }
@@ -32,7 +33,7 @@ export interface CLIIO {
 const stdout = (io: CLIIO, line: string): void => (io.stdout ?? ((value) => process.stdout.write(value + "\n")))(line);
 const stderr = (io: CLIIO, line: string): void => (io.stderr ?? ((value) => process.stderr.write(value + "\n")))(line);
 
-const booleanOptionKeys = new Set(["early", "pinned", "allow-cached", "legacy-fixed","preview","parallel-route","tty", "summary", "paged", "json", "reconfigure", "allow-submitted", "non-interactive", "confirm-initialize", "help", "link", "dry-run", "discard-changes", "refresh", "declare-stop"]);
+const booleanOptionKeys = new Set(["early", "pinned", "allow-cached", "legacy-fixed","preview","parallel-route","tty", "summary", "paged", "json", "reconfigure", "allow-submitted", "non-interactive", "confirm-initialize", "help", "link", "dry-run", "discard-changes", "refresh", "declare-stop", "no-open"]);
 
 export const parseArgs = (argv: string[]): ParsedArgs => {
   const positionals: string[] = []; const values: Record<string, string | boolean | string[]> = {};
@@ -69,6 +70,7 @@ const validateOptionKeys = (args: ParsedArgs): void => {
 // surface explicit so every option is consumed by exactly one handler.
 const commandOptionKeys: Record<string, Set<string>> = {
   "init:": new Set(["config", "driver", "path", "reconfigure", "baseline-policy", "non-interactive", "confirm-initialize", "host", "port", "database", "username", "tls", "tls-mode", "ca-file", "password-source"]),
+  "ui:": new Set(["config", "port", "no-open"]),
   "doctor:": new Set(["skills-path"]),
   "install:skill": new Set(["link"]),
   "config:show": new Set(["config"]), "config:path": new Set(["config"]), "config:validate": new Set(["config"]),
@@ -93,6 +95,7 @@ const optionDocs: Record<string, string> = {
   "host": "MySQL/PostgreSQL host",
   "json": "Emit a machine-readable patchledger.cli/v1 envelope",
   "link": "Create links to the canonical ~/.agents/skills install instead of copying a second managed copy",
+  "no-open": "Start the local Web Workbench server without automatically opening a browser",
   "non-interactive": "Never prompt; use supplied values or defaults",
   "password-source": "MySQL/PostgreSQL password source: environment or keychain",
   "path": "Directory path (install skill target, materialize target; optional in review mode, where the CLI names a review session)",
@@ -109,6 +112,7 @@ const optionDocs: Record<string, string> = {
 // commandOptionKeys so the two can never drift.
 const commandDocs: Record<string, string> = {
   "init:": "Initialize a Grounds ledger and write its config file",
+  "ui:": "Start the local Web Workbench (127.0.0.1 only, session-token authenticated)",
   "doctor:": "Check PATH CLI, registry release, and managed skill versions",
   "install:skill": "Install the bundled Grounds skills into a directory (default ~/.agents/skills)",
   "config:show": "Show the resolved configuration",
@@ -490,15 +494,59 @@ export const execute = async (argv: string[], io: CLIIO = {}): Promise<unknown> 
       const helpAction = args.positionals[1] ?? "";
       const specialActions: Record<string, string[]> = { config: ["show", "path", "validate"] };
       const actions = actionSets[helpGroup] ?? specialActions[helpGroup];
-      const actionless = helpGroup === "init" || helpGroup === "doctor";
+      const actionless = helpGroup === "init" || helpGroup === "doctor" || helpGroup === "ui";
       if ((!actions && !actionless) || (helpAction && !(actions ?? []).includes(helpAction)) || (actionless && helpAction)) {
         throw validation("command", `command is not implemented: ${helpGroup}${helpAction ? ` ${helpAction}` : ""}`);
       }
       return { result_type: "patchledger.result.help/v1", command: "help", usage: formatCommandHelp(commandHelp(helpGroup, helpAction)) };
     }
-    return { result_type: "patchledger.result.help/v1", command: "help", usage: "grounds doctor | task | work | grade | suite | install skill [path] | init | env | db | config" };
+    return { result_type: "patchledger.result.help/v1", command: "help", usage: "grounds ui | doctor | task | work | grade | suite | experiment | install skill [path] | init | env | db | config" };
   }
-  if (!group) throw validation("command", "expected env, task, work, grade, suite, install, init, doctor, config, or db");
+  if (!group) throw validation("command", "expected ui, env, task, work, grade, suite, experiment, install, init, doctor, config, or db");
+  if (group === "ui") {
+    validateCommandArguments(args, group, action);
+    if (action) throw validation("command", "ui does not take an action");
+    if (hasOption(args, "config") && !value(args, "config").trim()) throw validation("config", "must not be empty");
+    let port = 4317;
+    if (hasOption(args, "port")) {
+      const rawPort = value(args, "port");
+      if (!/^[0-9]+$/.test(rawPort)) throw validation("port", "must be an integer between 0 and 65535");
+      port = Number(rawPort);
+      if (!Number.isSafeInteger(port) || port < 0 || port > 65535) throw validation("port", "must be an integer between 0 and 65535");
+    }
+    const opened = await openStore(value(args, "config"));
+    const app = composeWork(opened.store);
+    let started: Awaited<ReturnType<typeof startWorkbenchServer>>;
+    try {
+      started = await startWorkbenchServer({ app, store: opened.store, cwd, port });
+    } catch (err) {
+      await opened.store.close();
+      throw err;
+    }
+    const noOpen = bool(args, "no-open") || bool(args, "json");
+    if (!noOpen) {
+      const opener = process.platform === "darwin" ? ["open", started.authUrl]
+        : process.platform === "win32" ? ["cmd", "/c", "start", "", started.authUrl]
+          : ["xdg-open", started.authUrl];
+      try {
+        const child = spawn(opener[0]!, opener.slice(1), { detached: true, stdio: "ignore" });
+        child.unref();
+      } catch { /* non-fatal if host has no desktop browser */ }
+    }
+    stdout(io, bool(args, "json")
+      ? JSON.stringify({ event: "listening", url: started.url, authUrl: started.authUrl, port: started.port })
+      : `Grounds Workbench listening at ${started.authUrl}\nPress Ctrl+C to stop.`);
+    await new Promise<void>(resolveWait => {
+      const finish = () => resolveWait();
+      if (io.signal?.aborted) { finish(); return; }
+      io.signal?.addEventListener("abort", finish, { once: true });
+      process.once("SIGINT", finish);
+      process.once("SIGTERM", finish);
+    });
+    await started.close();
+    await opened.store.close();
+    return { result_type: "grounds.result.ui/v1", command: "ui", url: started.url, port: started.port, stopped: true };
+  }
   if (group === "doctor") {
     validateCommandArguments(args, group, action);
     if (action) throw validation("command", "doctor does not take an action");

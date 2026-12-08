@@ -11,7 +11,6 @@ import {hostProcessIdentity} from "../src/env-process.js";
 import {newUUIDv7} from "../src/identity.js";
 import {hostDirectory,queueRoot} from "../src/managed-host-client.js";
 import {atomicPrivateWrite,withRuntimeLock} from "../src/runtime-files.js";
-import {assertContract} from "./schema-fixture.js";
 
 test("the scheduler shares configurable Agent slots and admits legacy and new command graders independently",async t=>{
   const root=realpathSync(mkdtempSync(join(tmpdir(),"grounds-agent-capacity-")));
@@ -21,7 +20,6 @@ test("the scheduler shares configurable Agent slots and admits legacy and new co
   t.after(()=>{if (previous===undefined) delete process.env.GROUNDS_DATA_HOME;else process.env.GROUNDS_DATA_HOME=previous;});
   const configure=async(...args:string[])=>await execute(["work","host-capacity",...args]) as {agentSlots:number};
   const defaults=await configure();
-  assertContract("work-results.schema.json",defaults);
   assert.equal(defaults.agentSlots,20);
   await assert.rejects(configure("--slots","0"));
   await assert.rejects(configure("--slot","1"));

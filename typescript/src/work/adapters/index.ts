@@ -4,3 +4,7 @@
 export * from "./sql/repositories.js";
 export * from "./git/tag-archive.js";
 export * from "./git/worktrees.js";
+export * from "./microsandbox/index.js";
+export * from "./docker/index.js";
+export * from "./host/index.js";
+export * from "./providers/pi-judge-runner.js";

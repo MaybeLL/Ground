@@ -16,7 +16,8 @@ const CLI_VERSION = "0.3.0";
 import { asText, isMissingTableError, isSchemaShapeError, retryDelay, safeInteger, isSafeTransactionRetry, mapStorageError, compareVersions } from "./sql-shared.js";
 
 import { planEvidenceUpgrade } from "./work/adapters/sql/evidence-upgrade.js";
-import { evidenceSchemaStatements, workTables } from "./work/adapters/sql/schema.js";
+import { evidenceSchemaStatements, schema3Statements, workTables } from "./work/adapters/sql/schema.js";
+import { backfillSchema3FromIntents } from "./work/adapters/sql/repositories.js";
 import { inspectWorkIntegrity } from "./work/adapters/sql/integrity.js";
 
 /**
@@ -260,23 +261,35 @@ export class SQLStore {
           await client.commit(); tx = false;
           return current;
         }
-        if (current.schema_version !== 1 || current.migration_state === "dirty" ||
+        if ((current.schema_version !== 1 && current.schema_version !== 2) || current.migration_state === "dirty" ||
             (current.migration_state !== "clean" && this.dialect.ddlIsTransactional)) {
-          throw new DomainError("SCHEMA_INCOMPATIBLE","unsupported work ledger upgrade",false,schemaDetails(SCHEMA_VERSION,"expected work ledger schema 1"));
+          throw new DomainError("SCHEMA_INCOMPATIBLE","unsupported work ledger upgrade",false,schemaDetails(SCHEMA_VERSION,"expected work ledger schema 1 or 2"));
         }
         this.assertCompatible({ ...current,schema_version:SCHEMA_VERSION,migration_state:"clean" });
-        for (const table of workTables.filter(t => t !== "work_evidence" && t !== "work_evidence_chunks")) {
+        const addedIn2 = new Set(["work_evidence", "work_evidence_chunks"]);
+        const addedIn3 = new Set(["work_artifacts", "work_experiment_plans"]);
+        for (const table of workTables.filter(t => !addedIn3.has(t) && (current.schema_version === 2 || !addedIn2.has(t)))) {
           await client.get(`SELECT 1 AS found FROM ${table} WHERE 1 = 0`);
         }
-        const missing = await planEvidenceUpgrade(client,current.migration_state === "in_progress");
+        const missingEvidence = current.schema_version === 1 ? await planEvidenceUpgrade(client, current.migration_state === "in_progress") : new Set<string>();
+        const missingSchema3 = new Set<string>();
+        for (const table of addedIn3) {
+          const exists = await client.get(this.dialect.tableExistsSql(table));
+          if (!Number(exists?.present)) missingSchema3.add(table);
+        }
         await client.run("UPDATE schema_metadata SET migration_state = 'in_progress' WHERE singleton = 1");
         if (!this.dialect.ddlIsTransactional) { await client.commit(); tx = false; }
         for (const ddl of evidenceSchemaStatements(this.dialect)) {
           const table = ddl.split(" (")[0]!.split(" ").at(-1)!;
-          if (missing.has(table)) await client.exec(ddl.replace("IF NOT EXISTS ","") + this.dialect.tableSuffix);
+          if (missingEvidence.has(table)) await client.exec(ddl.replace("IF NOT EXISTS ","") + this.dialect.tableSuffix);
+        }
+        for (const ddl of schema3Statements(this.dialect)) {
+          const table = ddl.split(" (")[0]!.split(" ").at(-1)!;
+          if (missingSchema3.has(table)) await client.exec(ddl + this.dialect.tableSuffix);
         }
         if (!tx) { await client.begin(true); tx = true; }
-        await client.run("UPDATE schema_metadata SET schema_version = ?, migration_state = 'clean' WHERE singleton = 1 AND database_id = ? AND schema_version = 1", [SCHEMA_VERSION,expectedId]);
+        await backfillSchema3FromIntents(client);
+        await client.run("UPDATE schema_metadata SET schema_version = ?, migration_state = 'clean' WHERE singleton = 1 AND database_id = ? AND schema_version IN (1, 2)", [SCHEMA_VERSION,expectedId]);
         const metadata = await this.metadataFrom(client,this.lifecycleLock);
         this.assertCompatible(metadata);
         await client.commit(); tx = false;

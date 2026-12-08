@@ -29,7 +29,7 @@ export class ExperimentMembers {
       const item = plan?.cases.find(c=>c.key === member.value.caseKey);
       if (!plan || !item) return fail("conflict","batch member has no frozen case plan");
       const at = this.ctx.now(), runId = this.ctx.newId();
-      const created = createTaskRun({id:runId, taskRevision:item.task, environment:{revision:item.environment,source:"specified"},
+      const created = createTaskRun({id:runId, taskRevision:item.task, ...(item.environment ? { environment:{revision:item.environment,source:"specified" as const} } : {}),
         workerMode:"managed", retention:"release", at});
       if (!created.ok) return fromRejection(created.error);
       const admitted = await this.agents.admit(r,created.value.state,{definitionId:plan.agent.definitionId,revisionId:plan.agent.revisionId,
@@ -75,7 +75,7 @@ export class ExperimentMembers {
         const job = worker.payload as {executionId:string;observation?:{state:string;detail?:string}};
         const history = await r.gradings.listForMember(batchId,member.caseKey,member.repeatIndex);
         const item=plan.cases.find(c=>c.key===member.caseKey)!;
-        const targetMissing=run.status==="delivered" && !(await selectCaseTarget(r,run,item.source.artifactSlot,this.ctx.hash)).item;
+        const targetMissing=run.status==="delivered" && !(await selectCaseTarget(r,run,item.artifactSlot ?? item.source?.artifactSlot,this.ctx.hash)).item;
         const requirements = item.requirements.map(requirement=>({
           key:requirement.key, targetMissing,records:history.filter(g=>g.origin.type === "member" && g.origin.requirementKey === requirement.key)
             .map(g=>({id:g.id,status:g.status,strategy:g.strategy})),

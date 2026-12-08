@@ -20,18 +20,12 @@ const within = (root: string, path: string): boolean => {
 };
 
 const sourceLayout = (root: string): boolean =>
-  existsSync(join(root, "references", "preparation.md"))
-  && existsSync(join(root, "references", "contracts", "v1"));
+  existsSync(join(root, "references", "preparation.md"));
 
 export const isSkillAssetsRoot = (root: string): boolean =>
   skillNames.every((name) => existsSync(join(root, "skills", name, "SKILL.md")))
   && (sourceLayout(root) || skillNames.every((name) =>
-    existsSync(join(root, "skills", name, "references", "preparation.md"))
-    && existsSync(join(root, "skills", name, "references", "contracts", "v1"))));
-
-export const contractAssetsRoot = (root: string): string => sourceLayout(root)
-  ? join(root, "references", "contracts", "v1")
-  : join(root, "skills", "grounds", "references", "contracts", "v1");
+    existsSync(join(root, "skills", name, "references", "preparation.md"))));
 
 const portable = (path: string): string => path.split(sep).join("/");
 

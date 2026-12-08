@@ -1,15 +1,15 @@
 import {archiveFiles,readArtifact} from "./artifacts.js";
 import type {CapturedArtifacts} from "../ports/index.js";
 import { acquireLease, authorizeBridge, beginExecution, parseTaskContent, claimRunner, concludeRound, confirmExecutionStopped, digestOf,
-  blockArchive, retryArchive, executionHostLost, interruptExecution, failExecutionInfrastructure, failInfrastructure, isExecutionTerminal, isTerminal, prepareExecution, providerEnded, recordReceipt, registerManagedWorker, requestExecutionCancel,
-  returnLease, start, submitManifest, workerStopped, type AgentExecution, type Decision, type FrozenTrace, type Result, type Sandbox, type TaskRun } from "../domain/index.js";
-import type { CapturedTrace, EvidenceRef, EvidenceSource, WorkRepositories } from "../ports/index.js";
+  blockArchive, retryArchive, executionHostLost, interruptExecution, failExecutionInfrastructure, failInfrastructure, isExecutionTerminal, isTerminal, prepareExecution, providerEnded, recordExecutionMetrics, recordReceipt, registerManagedWorker, requestExecutionCancel,
+  returnLease, start, submitManifest, workerStopped, type AgentExecution, type Decision, type ExecutionMetrics, type FrozenTrace, type Result, type Sandbox, type TaskRun } from "../domain/index.js";
+import type { BlobRef, BlobSource, CapturedTrace, WorkRepositories } from "../ports/index.js";
 import type { AgentSettings, ManagedTask } from "./agent-definitions.js";
 import { fail, fromRejection, succeed, type Outcome } from "./outcome.js";
 import { once, type RequestContext } from "./requests.js";
 import type { SandboxLifecycle } from "./sandbox-lifecycle.js";
 
-type Dispatch = ManagedTask & { trace?:FrozenTrace; output?:EvidenceRef; stderr?:EvidenceRef; claim?:string; artifactItems?:{type:"artifact";id:string;receipt:string}[]; rejected?:boolean; observation?:{state:string;detail?:string}; dockerExecId?: string; runnerId?: string; token?: number };
+type Dispatch = ManagedTask & { trace?:FrozenTrace; output?:BlobRef; stderr?:BlobRef; claim?:string; artifactItems?:{type:"artifact";id:string;receipt:string}[]; rejected?:boolean; observation?:{state:string;detail?:string}; dockerExecId?: string; runnerId?: string; token?: number };
 export type ManagedContext = { job:Dispatch; intentId:string; sandbox?:Sandbox; baseline?:string; exec:AgentExecution; run:TaskRun; agent:AgentSettings; task:import("../domain/index.js").TaskContent & {context?:string} };
 type ManagedDeps = RequestContext & { lifecycle:SandboxLifecycle };
 export type ManagedResult = { runId:string;executionId:string;stage:AgentExecution["stage"];status:TaskRun["status"] };
@@ -109,7 +109,7 @@ export class ManagedWorkers {
   }
 
   /** Commit the original provider result before any remote publication. */
-  async freezeOutput(runId: string, handle: string, trace: CapturedTrace, output: EvidenceSource, stderr: EvidenceSource, outcome: "succeeded" | "failed", claim?: string, rejected = false, artifacts:CapturedArtifacts["entries"] = []) {
+  async freezeOutput(runId: string, handle: string, trace: CapturedTrace, output: BlobSource, stderr: BlobSource, outcome: "succeeded" | "failed", claim?: string, rejected = false, artifacts:CapturedArtifacts["entries"] = []) {
     return this.deps.units.run("write", async r => {
       const intent = await this.job(r, runId);
       if (!intent) return fail("not-found", "managed intent is missing");
@@ -127,22 +127,30 @@ export class ManagedWorkers {
       if (!message.ok) return fromRejection(message.error);
       const trajectory = recordReceipt(message.value.state, {kind: "trajectory", ref: "sql-evidence:" + trace.raw.digest, at});
       if (!trajectory.ok) return fromRejection(trajectory.error);
-      const text = await r.evidence.put(output), errors = await r.evidence.put(stderr);
-      await r.evidence.put(trace.raw);
-      await r.evidence.put(trace.events);
+      const startedMs = Date.parse(exec.createdAt);
+      const endedMs = Date.parse(at);
+      const wallDurationMs = Number.isFinite(startedMs) && Number.isFinite(endedMs) ? Math.max(0, endedMs - startedMs) : 0;
+      const usage = trace.descriptor.usage;
+      const metrics: ExecutionMetrics = {
+        wallDurationMs,
+        ...(usage ?? { usageCoverage: "unavailable" as const, reportedTurns: 0 }),
+      };
+      const withMetrics = recordExecutionMetrics(trajectory.value.state, { metrics, at });
+      if (!withMetrics.ok) return fromRejection(withMetrics.error);
+      const text = await r.blobs.put(output), errors = await r.blobs.put(stderr);
+      await r.blobs.put(trace.raw);
+      await r.blobs.put(trace.events);
       const artifactItems=[];
       for (const entry of artifacts) {
         const id=this.deps.newId();
         const saved=await archiveFiles(r,this.deps,{id,runId,slot:entry.slot,executionId:exec.id},entry.files);
-        const hash=digestOf(saved,this.deps.hash);
-        if (!hash.ok) throw new Error(hash.error.message);
-        await r.intents.register({id,requestId:id,requestHash:hash.value,kind:"save-artifact",subject:{type:"task_run",id:runId},
-          state:"completed",payload:{executionId:exec.id,slot:entry.slot},result:saved,createdAt:at,updatedAt:at,version:1});
+        await r.artifacts.save(saved, at);
         artifactItems.push({type:"artifact" as const,id,receipt:saved.receipt});
       }
       await r.executions.save(ended.value.state, exec.version);
       await r.executions.save(message.value.state, ended.value.state.version);
       await r.executions.save(trajectory.value.state, message.value.state.version);
+      await r.executions.save(withMetrics.value.state, trajectory.value.state.version);
       await r.intents.save({...intent, payload: {...job, trace: trace.descriptor, output: text, stderr: errors, ...(artifactItems.length ? {artifactItems} : {}), ...(claim ? {claim} : {}), rejected},
         updatedAt: at, version: intent.version + 1}, intent.version);
       return succeed({});

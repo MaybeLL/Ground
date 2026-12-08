@@ -15,7 +15,8 @@
     "grounds": "dist/src/bin.js"
   },
   "scripts": {
-    "build": "npm run build:native && node scripts/clean.mjs && tsc -p tsconfig.json && node scripts/bundle-skills.mjs",
+    "build": "npm run build:native && node scripts/clean.mjs && tsc -p tsconfig.json && node scripts/bundle-skills.mjs && node scripts/build-ui.mjs",
+    "build:ui": "node scripts/build-ui.mjs",
     "dev": "tsx src/main.ts",
     "start": "node dist/src/main.js",
     "test": "node --test scripts/test-environment.test.mjs && node scripts/test-parallel.mjs",
@@ -36,11 +37,16 @@
     "jsonc-parser": "3.3.1",
     "mysql2": "^3.24.2",
     "pg": "^8.23.1",
+    "ws": "^8.23.1",
     "yaml": "^2.9.0"
+  },
+  "optionalDependencies": {
+    "microsandbox": "0.8.4"
   },
   "devDependencies": {
     "@types/node": "^26.4.0",
     "@types/pg": "^8.23.1",
+    "@types/ws": "^8.18.2",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
     "tsx": "^4.23.13",

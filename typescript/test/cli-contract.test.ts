@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { commandNeedsOperationID, execute, exitCode, parseArgs, runCLI } from "../src/cli.js";
 import { loadConfig, mysqlKeychainLocator, mysqlPassword, validateConfig, writeConfig, type DatabaseConfig } from "../src/config.js";
 import { asDomainError, DomainError } from "../src/errors.js";
-import { assertContract } from "./schema-fixture.js";
+import { assertCliEnvelope } from "./cli-envelope.js";
 import { SCHEMA_VERSION } from "../src/sql-store.js";
 
 test("CLI exit codes follow the stable error registry", () => {
@@ -38,7 +38,7 @@ test("only business writes receive generated operation IDs", async () => {
   assert.equal(status, 0);
   assert.deepEqual(errors, []);
   const envelope = JSON.parse(output[0]) as Record<string, unknown>;
-  assertContract("cli-envelope.schema.json", envelope);
+  assertCliEnvelope(envelope);
   assert.equal("operation_id" in envelope, false);
   assert.deepEqual(envelope.data, {
     result_type: "patchledger.result.config-path/v1",
@@ -63,7 +63,7 @@ test("init returns the versioned result shape without a business operation ID", 
     assert.equal(status, 0);
     assert.deepEqual(errors, []);
     const envelope = JSON.parse(output[0]) as { operation_id?: string; data: Record<string, unknown> };
-    assertContract("cli-envelope.schema.json", envelope);
+    assertCliEnvelope(envelope);
     assert.equal(envelope.operation_id, undefined);
     assert.equal(envelope.data.result_type, "patchledger.result.init/v1");
     assert.equal(envelope.data.command, "init");
@@ -101,7 +101,7 @@ test("init rejects an unexpected action instead of silently ignoring it", async 
   );
   assert.equal(status, 2);
   const envelope = JSON.parse(output[0]) as { ok: boolean; error?: { code?: string; details?: { field?: string } } };
-  assertContract("cli-envelope.schema.json", envelope);
+  assertCliEnvelope(envelope);
   assert.equal(envelope.ok, false);
   assert.equal(envelope.error?.code, "VALIDATION_ERROR");
   assert.equal(envelope.error?.details?.field, "command");
@@ -114,7 +114,7 @@ test("JSON failures satisfy the stable CLI envelope", async () => {
     { stdout: (line) => output.push(line), stderr: () => undefined },
   );
   assert.equal(status, 2);
-  assertContract("cli-envelope.schema.json", JSON.parse(output[0]));
+  assertCliEnvelope(JSON.parse(output[0]));
 });
 
 test("a malformed JSON flag still keeps the failure machine-readable", async () => {
@@ -125,7 +125,7 @@ test("a malformed JSON flag still keeps the failure machine-readable", async () 
   );
   assert.equal(status, 2);
   const envelope = JSON.parse(output[0]) as { ok: boolean; error?: { code?: string; details?: { field?: string } } };
-  assertContract("cli-envelope.schema.json", envelope);
+  assertCliEnvelope(envelope);
   assert.equal(envelope.ok, false);
   assert.equal(envelope.error?.code, "VALIDATION_ERROR");
   assert.equal(envelope.error?.details?.field, "json");
@@ -139,7 +139,7 @@ test("help validates its own options instead of swallowing command typos", async
   });
   assert.equal(status, 2);
   const envelope = JSON.parse(output[0]) as { ok: boolean; error?: { code?: string; details?: { field?: string } } };
-  assertContract("cli-envelope.schema.json", envelope);
+  assertCliEnvelope(envelope);
   assert.equal(envelope.ok, false);
   assert.equal(envelope.error?.code, "VALIDATION_ERROR");
   assert.equal(envelope.error?.details?.field, "--unknown");
@@ -153,7 +153,7 @@ test("help rejects non-boolean help values", async () => {
   });
   assert.equal(status, 2);
   const envelope = JSON.parse(output[0]) as { ok: boolean; error?: { code?: string; details?: { field?: string } } };
-  assertContract("cli-envelope.schema.json", envelope);
+  assertCliEnvelope(envelope);
   assert.equal(envelope.ok, false);
   assert.equal(envelope.error?.code, "VALIDATION_ERROR");
   assert.equal(envelope.error?.details?.field, "help");
@@ -195,7 +195,7 @@ test("--version prints the package version under the stable contract", async () 
   });
   assert.equal(status, 0);
   const envelope = JSON.parse(output[0]) as { ok: boolean; data: { command: string; version: string } };
-  assertContract("cli-envelope.schema.json", envelope);
+  assertCliEnvelope(envelope);
   assert.equal(envelope.ok, true);
   assert.equal(envelope.data.command, "version");
   assert.match(envelope.data.version, /^\d+\.\d+\.\d+/);
@@ -211,7 +211,7 @@ test("invalid supplied operation IDs fail before opening the configured store", 
   assert.equal(status, 2);
   assert.deepEqual(errors, []);
   const envelope = JSON.parse(output[0]) as { ok: boolean; operation_id?: string; error?: { code: string; details?: { field?: string } } };
-  assertContract("cli-envelope.schema.json", envelope);
+  assertCliEnvelope(envelope);
   assert.equal(envelope.ok, false);
   assert.equal(envelope.operation_id, undefined);
   assert.equal(envelope.error?.code, "VALIDATION_ERROR");
@@ -254,7 +254,7 @@ test("interactive init uses the same config model as flags", async () => {
     assert.equal(result.database_action, "initialized");
     assert.equal(questions.length, 3);
     const config = loadConfig(configFile);
-    assertContract("config.schema.json", config);
+    validateConfig(config);
     assert.equal(config.database.driver, "sqlite");
     assert.equal(config.database.path, databasePath);
   } finally {
@@ -405,7 +405,7 @@ test("schema and database identity failures keep their details contract-valid", 
     const schemaStatus = await runCLI(["db", "test", "--config", configFile, "--json"], { stdout: (line) => schemaOutput.push(line), stderr: () => undefined });
     assert.equal(schemaStatus, 5);
     const schemaEnvelope = JSON.parse(schemaOutput[0]) as { ok: boolean; error?: { code?: string; details?: Record<string, unknown> } };
-    assertContract("cli-envelope.schema.json", schemaEnvelope);
+    assertCliEnvelope(schemaEnvelope);
     assert.equal(schemaEnvelope.error?.code, "SCHEMA_INCOMPATIBLE");
     assert.equal(schemaEnvelope.error?.details?.required_version, String(SCHEMA_VERSION));
 
@@ -419,7 +419,7 @@ test("schema and database identity failures keep their details contract-valid", 
     const identityStatus = await runCLI(["db", "test", "--config", initializedConfig, "--json"], { stdout: (line) => identityOutput.push(line), stderr: () => undefined });
     assert.equal(identityStatus, 5);
     const identityEnvelope = JSON.parse(identityOutput[0]) as { ok: boolean; error?: { code?: string; details?: Record<string, unknown> } };
-    assertContract("cli-envelope.schema.json", identityEnvelope);
+    assertCliEnvelope(identityEnvelope);
     assert.equal(identityEnvelope.error?.code, "DATABASE_ID_MISMATCH");
     assert.deepEqual(Object.keys(identityEnvelope.error?.details ?? {}), ["reason"]);
   } finally {

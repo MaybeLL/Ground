@@ -112,8 +112,9 @@ test("every dialect creates the same set of tables", () => {
     .map((statement) => /CREATE TABLE IF NOT EXISTS (\w+)/.exec(statement)?.[1] ?? "")
     .sort();
   const reference = names(sqliteDialect);
-  assert.equal(reference.length, 15);
+  assert.equal(reference.length, 17);
   assert.ok(reference.includes("work_evidence") && reference.includes("work_evidence_chunks"));
+  assert.ok(reference.includes("work_artifacts") && reference.includes("work_experiment_plans"));
   assert.deepEqual(names(mysqlDialect), reference);
   assert.deepEqual(names(postgresDialect), reference);
 });

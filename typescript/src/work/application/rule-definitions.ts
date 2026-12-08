@@ -1,6 +1,6 @@
 // Versioned, declarative file rules. Operators are implemented by Grounds;
 // publishing a rule never runs user-provided code.
-import { createDefinition, isId, isText, publishRevision, parseScale, refOf, type JsonValue } from "../domain/index.js";
+import { createDefinition, isId, isText, publishRevision, parseScale, refOf, type JsonValue, type Scale } from "../domain/index.js";
 import type { WorkRepositories } from "../ports/index.js";
 import { ensureFileMatchGrader } from "./builtin-grader.js";
 import { fail, fromRejection, succeed } from "./outcome.js";
@@ -40,6 +40,44 @@ export type AgentGrader = {
   rubric:string; scale:Rule["scale"]|{form:"numeric";min:number;max:number};
 };
 
+export type JudgeIsolationMode = "auto" | "container-readonly" | "text-no-tools";
+export type ResolvedJudgeIsolation = "container-readonly" | "text-no-tools";
+export type TraceInclusion = "none" | "events" | "raw";
+export type PiSourcePolicy = "auto" | "bundled" | "image" | "override";
+
+export type BuiltinPiJudgeGrader = {
+  strategy: "agent";
+  builtin: "pi-judge";
+  isolation: JudgeIsolationMode;
+  rubric: string;
+  scale: { form: "category"; categories: string[] } | { form: "numeric"; min: number; max: number } | { form: "criteria" };
+  provider?: string;
+  model?: string;
+  includeTrace?: TraceInclusion;
+  piSource?: PiSourcePolicy;
+  environment?: TestGrader["environment"];
+  environmentRevisionId?: string;
+};
+
+export function builtinPiJudgeGrader(content: JsonValue): BuiltinPiJudgeGrader | undefined {
+  const grader = content as Partial<BuiltinPiJudgeGrader> | null;
+  if (grader?.strategy !== "agent" || grader.builtin !== "pi-judge") return undefined;
+  if (grader.isolation !== "auto" && grader.isolation !== "container-readonly" && grader.isolation !== "text-no-tools") return undefined;
+  if (!isText(grader.rubric, 16384)) return undefined;
+  if (grader.provider !== undefined && !isText(grader.provider, 128)) return undefined;
+  if (grader.model !== undefined && !isText(grader.model, 256)) return undefined;
+  if (grader.includeTrace !== undefined && grader.includeTrace !== "none" && grader.includeTrace !== "events" && grader.includeTrace !== "raw") return undefined;
+  if (grader.piSource !== undefined && grader.piSource !== "auto" && grader.piSource !== "bundled" && grader.piSource !== "image" && grader.piSource !== "override") return undefined;
+  if (grader.environmentRevisionId !== undefined) {
+    if (grader.environment?.kind !== "environment" || grader.environment.revisionId !== grader.environmentRevisionId) return undefined;
+  } else if (grader.environment !== undefined) {
+    return undefined;
+  }
+  const scale = parseScale(grader.scale);
+  if (!scale.ok) return undefined;
+  return grader as BuiltinPiJudgeGrader;
+}
+
 export function agentGrader(content:JsonValue):AgentGrader|undefined {
   const grader=content as Partial<AgentGrader>|null;
   if (grader?.strategy!=="agent" || grader.agent?.kind!=="agent" || grader.environment?.kind!=="environment" ||
@@ -64,7 +102,7 @@ export function testGrader(content: JsonValue): TestGrader | undefined {
 export async function resolveSuiteGrader(r: WorkRepositories, ctx: RequestContext, selection?: GraderSelection) {
   if (selection) {
     const revision = await r.definitions.getRevision(selection.definitionId, selection.revisionId);
-    const grader = revision?.kind === "grader" && (testGrader(revision.content) ?? agentGrader(revision.content));
+    const grader = revision?.kind === "grader" && (testGrader(revision.content) ?? agentGrader(revision.content) ?? builtinPiJudgeGrader(revision.content));
     if (grader) return succeed({ref:refOf(revision!), rule:grader});
   }
   return resolveRule(r, ctx, selection);
@@ -103,7 +141,63 @@ export class RuleDefinitions {
     });
   }
 
-  private async store(r:WorkRepositories, input:DefinitionInput, content:Rule | TestGrader | AgentGrader) {
+  publishBuiltinPiJudge(input: DefinitionInput & {
+    rubric: string;
+    scale: JsonValue;
+    isolation?: JudgeIsolationMode;
+    provider?: string;
+    model?: string;
+    includeTrace?: TraceInclusion;
+    piSource?: PiSourcePolicy;
+    environmentId?: string;
+    environmentRevisionId?: string;
+  }) {
+    return once(this.ctx, { requestId: input.requestId, kind: "publish-pi-judge-grader", subject: { type: "grader", id: input.graderId ?? input.requestId }, input }, async r => {
+      const scale = parseScale(input.scale);
+      if (!scale.ok) return fail("invalid", "select a valid category, numeric or criteria scale");
+      if (!isText(input.rubric, 16384)) return fail("invalid", "a judge rubric is required");
+      const isolation: JudgeIsolationMode = input.isolation ?? "auto";
+      if (isolation !== "auto" && isolation !== "container-readonly" && isolation !== "text-no-tools") {
+        return fail("invalid", "isolation must be auto, container-readonly or text-no-tools");
+      }
+      if (input.includeTrace !== undefined && input.includeTrace !== "none" && input.includeTrace !== "events" && input.includeTrace !== "raw") {
+        return fail("invalid", "includeTrace must be none, events or raw");
+      }
+      if (input.piSource !== undefined && input.piSource !== "auto" && input.piSource !== "bundled" && input.piSource !== "image" && input.piSource !== "override") {
+        return fail("invalid", "piSource must be auto, bundled, image or override");
+      }
+      if (input.provider !== undefined && !isText(input.provider, 128)) return fail("invalid", "invalid provider name");
+      if (input.model !== undefined && !isText(input.model, 256)) return fail("invalid", "invalid model name");
+      let envRef: TestGrader["environment"] | undefined;
+      if (input.environmentId !== undefined || input.environmentRevisionId !== undefined) {
+        if (!input.environmentId || !input.environmentRevisionId) return fail("invalid", "provide both environmentId and environmentRevisionId");
+        const environment = await r.definitions.getRevision(input.environmentId, input.environmentRevisionId);
+        if (environment?.kind !== "environment") return fail("not-found", "select a published evaluator environment revision");
+        envRef = refOf(environment);
+      }
+      const normalizedScale: BuiltinPiJudgeGrader["scale"] =
+        scale.value.form === "category"
+          ? { form: "category", categories: [...scale.value.categories] }
+          : scale.value.form === "numeric"
+            ? { form: "numeric", min: scale.value.min, max: scale.value.max }
+            : { form: "criteria" };
+      const content: BuiltinPiJudgeGrader = {
+        strategy: "agent",
+        builtin: "pi-judge",
+        isolation,
+        rubric: input.rubric,
+        scale: normalizedScale,
+        ...(input.provider ? { provider: input.provider } : {}),
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.includeTrace ? { includeTrace: input.includeTrace } : {}),
+        ...(input.piSource ? { piSource: input.piSource } : {}),
+        ...(envRef ? { environment: envRef, environmentRevisionId: envRef.revisionId } : {}),
+      };
+      return this.store(r, input, content);
+    });
+  }
+
+  private async store(r:WorkRepositories, input:DefinitionInput, content:Rule | TestGrader | AgentGrader | BuiltinPiJudgeGrader) {
     if (!isText(input.name,256) || !parseScale(content.scale).ok) return fail("invalid","provide a name and a valid scale");
     if (input.graderId !== undefined && (!isId(input.graderId) || input.graderId.startsWith("builtin."))) return fail("invalid", "select a user-defined grader to revise");
     const at = this.ctx.now(), id = input.graderId ?? this.ctx.newId();

@@ -2,16 +2,34 @@ import {portableArtifactPaths} from "../domain/managed-delivery.js";
 import {TestTargetFault} from "../ports/index.js";
 import {digestOf,isId,isTerminal,parseTaskContent,type DeliveryItem,type Hasher,type TaskRun} from "../domain/index.js";
 import {StorageFailure} from "../ports/index.js";
-import type {EvidenceRef,EvidenceSource,WorkRepositories} from "../ports/index.js";
+import type {BlobRef,BlobSource,BlobStore,WorkRepositories} from "../ports/index.js";
 import {fail,succeed} from "./outcome.js";
 import {once,type RequestContext} from "./requests.js";
 
+/** Read and concatenate all ordered chunks of a content-addressed blob. Returns undefined if any chunk is missing. */
+export async function readBlobBytes(blobs: BlobStore, ref: Pick<BlobRef, "digest" | "chunkCount">): Promise<Uint8Array | undefined> {
+  const chunks: Uint8Array[] = [];
+  for (let i = 0; i < ref.chunkCount; i++) {
+    const chunk = await blobs.chunk(ref.digest, i);
+    if (!chunk) return undefined;
+    chunks.push(chunk);
+  }
+  const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return merged;
+}
+
 export type SavedArtifact = {
   id:string; runId:string; slot:string; receipt:string; sessionId?:string; executionId?:string;
-  files:{path:string;content:EvidenceRef}[];
+  files:{path:string;content:BlobRef}[];
 };
-export type ArtifactSource = EvidenceSource;
-export type InputFile = {path:string;source:EvidenceSource};
+export type ArtifactSource = BlobSource;
+export type InputFile = {path:string;source:BlobSource};
 
 function matchesReceipt(saved:SavedArtifact,runId:string,receipt:string,hash:Hasher) {
   if (saved.runId!==runId || saved.receipt!==receipt) return false;
@@ -40,12 +58,25 @@ export async function archiveFiles(r:WorkRepositories,ctx:RequestContext,owner:{
   const digest=digestOf({runId:owner.runId,slot:owner.slot,files:described},ctx.hash);
   if (!digest.ok) throw new Error(digest.error.message);
   const stored:SavedArtifact["files"]=[];
-  for (const {path,source} of ordered) stored.push({path,content:await r.evidence.put(source)});
+  for (const {path,source} of ordered) stored.push({path,content:await r.blobs.put(source)});
   return {...owner,receipt:"artifact:"+digest.value,files:stored};
 }
 
 export async function readArtifact(r:WorkRepositories,id:string):Promise<SavedArtifact|undefined> {
   try {
+    const stored = await r.artifacts.get(id);
+    if (stored) {
+      return {
+        id: stored.id,
+        runId: stored.runId,
+        slot: stored.slot,
+        receipt: stored.receipt,
+        ...(stored.sessionId ? { sessionId: stored.sessionId } : {}),
+        ...(stored.executionId ? { executionId: stored.executionId } : {}),
+        files: stored.files.map(f => ({ path: f.path, content: f.content })),
+      };
+    }
+    // Backward-compatible read fallback for any legacy unmigrated intent record.
     const intent = await r.intents.findByRequest(id);
     if (intent?.kind !== "save-artifact" || intent.state !== "completed") return;
     const saved=intent.result as SavedArtifact|null;
@@ -60,9 +91,9 @@ export async function verifiedArtifact(r:WorkRepositories,runId:string,id:string
   if (!saved || !matchesReceipt(saved,runId,receipt,hash)) return;
   try {
     for (const file of saved.files) {
-      const actual=await r.evidence.describe(file.content.digest);
+      const actual=await r.blobs.describe(file.content.digest);
       if (!actual || actual.byteLength!==file.content.byteLength || actual.chunkCount!==file.content.chunkCount) return;
-      await r.evidence.verify(file.content.digest);
+      await r.blobs.verify(file.content.digest);
     }
   } catch(error) {if(error instanceof StorageFailure && error.reason==="integrity") return; throw error;}
   return saved;
@@ -86,8 +117,14 @@ export class Artifacts {
       const revision = await r.definitions.getRevision(run.taskRevision.definitionId,run.taskRevision.revisionId);
       const task = parseTaskContent(revision?.content);
       if (!task.ok || !task.value.outputs?.some(slot=>slot.key === input.slot)) return fail("invalid","output key is absent from the frozen task");
-      return succeed(await archiveFiles(r,this.ctx,{id:input.requestId,runId:run.id,slot:input.slot,...(input.sessionId ? {sessionId:input.sessionId} : {})},ordered));
+      const saved = await archiveFiles(r,this.ctx,{id:input.requestId,runId:run.id,slot:input.slot,...(input.sessionId ? {sessionId:input.sessionId} : {})},ordered);
+      await r.artifacts.save(saved, this.ctx.now());
+      return succeed(saved);
     });
+  }
+
+  async list(runId: string) {
+    return this.ctx.units.run("read", async r => succeed({ artifacts: await r.artifacts.listByTaskRun(runId) }));
   }
 
   async get(runId:string,id:string) {
@@ -104,7 +141,7 @@ export class Artifacts {
     return saved.files.map(({path,content})=>({path,source:{digest:content.digest,byteLength:content.byteLength,
       async *open(){
         for (let i=0;i<content.chunkCount;i++) {
-          const chunk=await units.run("read",r=>r.evidence.chunk(content.digest,i));
+          const chunk=await units.run("read",r=>r.blobs.chunk(content.digest,i));
           if (!chunk) throw new TestTargetFault("archived artifact chunk is missing");
           yield chunk;
         }
@@ -116,7 +153,7 @@ export class Artifacts {
       const saved = await readArtifact(r,id);
       const ref = saved?.runId === runId && saved.files.find(file=>file.path===path)?.content;
       if (!ref || !Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal >= ref.chunkCount) return fail("not-found","artifact file or chunk is missing");
-      const data = await r.evidence.chunk(ref.digest,ordinal);
+      const data = await r.blobs.chunk(ref.digest,ordinal);
       return data ? succeed({id,runId,path,ordinal,ref,data}) : fail("unavailable","archived artifact chunk is missing");
     });
   }

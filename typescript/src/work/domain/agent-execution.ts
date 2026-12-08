@@ -1,5 +1,6 @@
 import { advance, conflict, firstInvalid, invalid, isDigest, isId, isText, isTimestamp, ok, reject, type Decision, type Digest, type Id, type Result, type Timestamp, type Versioned } from "./kernel.js";
 import { isRevisionRef, type RevisionRef } from "./definitions.js";
+import { metricsViolations, type ExecutionMetrics } from "./metrics.js";
 
 /** What a provider declares it can do; the application checks this before relying on a capability. */
 export interface Capabilities { readonly resume: boolean; readonly verifiableStop: boolean; readonly events: "full" | "partial" | "none" }
@@ -16,6 +17,18 @@ export interface ProtocolRecord { readonly stage: ProtocolStage; readonly at: Ti
 /** A command the evaluator ran through a supported entry; kept append-only beside the protocol stages. */
 export interface CommandObservation { readonly stage: ProtocolStage; readonly entry: string; readonly argvDigest: Digest; readonly state: "succeeded" | "failed" | "unknown"; readonly exitCode?: number; readonly at: Timestamp }
 export interface ExecutionLate { readonly kind: "receipt" | "stop" | "outcome"; readonly at: Timestamp; readonly detail: string }
+
+export const interventionKinds = ["container-shell", "stop-and-steer", "agent-takeover"] as const;
+export type InterventionKind = (typeof interventionKinds)[number];
+export type AutonomyLevel = "autonomous" | "human-assisted";
+export interface InterventionRecord {
+  readonly id: Id;
+  readonly kind: InterventionKind;
+  readonly actor: string;
+  readonly reason?: string;
+  readonly startedAt: Timestamp;
+  readonly endedAt?: Timestamp;
+}
 
 export interface AgentExecution extends Versioned {
   readonly id: Id;
@@ -38,9 +51,17 @@ export interface AgentExecution extends Versioned {
   readonly protocol: readonly ProtocolRecord[];
   readonly commandObservations: readonly CommandObservation[];
   readonly lateRecords: readonly ExecutionLate[];
+  /** Append-only audit trail of write/interactive human interventions (dev mode only). */
+  readonly interventions?: readonly InterventionRecord[];
+  /** Normalized wall-clock duration and token/cost summary once observed. */
+  readonly metrics?: ExecutionMetrics;
   readonly createdAt: Timestamp;
   readonly terminalAt?: Timestamp;
 }
+
+/** Derived autonomy classification: read-only log observation never alters this. */
+export const executionAutonomy = (e: Pick<AgentExecution, "interventions">): AutonomyLevel =>
+  (e.interventions?.length ?? 0) > 0 ? "human-assisted" : "autonomous";
 
 export type ExecutionEvent =
   | { readonly type: "accepted"; readonly executionId: Id; readonly at: Timestamp }
@@ -51,7 +72,10 @@ export type ExecutionEvent =
   | { readonly type: "stop"; readonly executionId: Id; readonly state: StopState; readonly at: Timestamp }
   | { readonly type: "cancel-requested"; readonly executionId: Id; readonly at: Timestamp }
   | { readonly type: "protocol-stage"; readonly executionId: Id; readonly stage: ProtocolStage; readonly at: Timestamp }
-  | { readonly type: "late-record"; readonly executionId: Id; readonly kind: ExecutionLate["kind"]; readonly at: Timestamp };
+  | { readonly type: "late-record"; readonly executionId: Id; readonly kind: ExecutionLate["kind"]; readonly at: Timestamp }
+  | { readonly type: "intervention-started"; readonly executionId: Id; readonly interventionId: Id; readonly kind: InterventionKind; readonly at: Timestamp }
+  | { readonly type: "intervention-ended"; readonly executionId: Id; readonly interventionId: Id; readonly at: Timestamp }
+  | { readonly type: "metrics-recorded"; readonly executionId: Id; readonly at: Timestamp };
 
 type Step = Result<Decision<AgentExecution, ExecutionEvent, "applied" | "late" | "already-terminal">>;
 const terminalStages: readonly ExecutionStage[] = ["succeeded", "failed", "interrupted", "cancelled"];
@@ -257,6 +281,75 @@ export function recordCommandObservation(e: AgentExecution, observation: Command
   return advance(e, { commandObservations: [...e.commandObservations, observation] }, [{ type: "protocol-stage", executionId: e.id, stage: observation.stage, at: observation.at }], "applied");
 }
 
+// ---- human intervention audit trail (dev mode only) -----------------------
+
+/**
+ * Record the start of a write/interactive human intervention on a dev worker.
+ * Evaluators and evaluation-batch (experiment) runs forbid intervention to
+ * preserve verification independence and cross-batch comparability.
+ */
+export function beginIntervention(
+  e: AgentExecution,
+  command: { id: Id; kind: InterventionKind; actor: string; reason?: string; at: Timestamp; inExperiment?: boolean },
+): Step {
+  const bad = firstInvalid([
+    ["id", isId(command.id)],
+    ["kind", interventionKinds.includes(command.kind)],
+    ["actor", isText(command.actor, 128)],
+    ["reason", command.reason === undefined || isText(command.reason, 1024)],
+    ["at", isTimestamp(command.at)],
+  ]);
+  if (bad) return bad;
+  if (e.role === "evaluator") return reject("forbidden", "evaluators never permit human intervention");
+  if (command.inExperiment) return reject("forbidden", "evaluation batches forbid human intervention");
+  if (isExecutionTerminal(e)) return conflict(`the execution is ${e.stage}`);
+  if (e.cancelIntent) return conflict("cancellation was requested; intervention is closed");
+  if (e.stage === "accepted") return conflict("prepare the execution before intervening");
+  const existing = e.interventions ?? [];
+  if (existing.some(r => r.id === command.id)) return conflict(`intervention ${command.id} was already recorded`);
+  const record: InterventionRecord = {
+    id: command.id,
+    kind: command.kind,
+    actor: command.actor,
+    ...(command.reason !== undefined ? { reason: command.reason } : {}),
+    startedAt: command.at,
+  };
+  return advance(
+    e,
+    { interventions: [...existing, record] },
+    [{ type: "intervention-started", executionId: e.id, interventionId: record.id, kind: record.kind, at: command.at }],
+    "applied",
+  );
+}
+
+/** Close an open human intervention record; idempotent if already closed at the same or earlier time. */
+export function endIntervention(e: AgentExecution, command: { id: Id; at: Timestamp }): Step {
+  const bad = firstInvalid([["id", isId(command.id)], ["at", isTimestamp(command.at)]]);
+  if (bad) return bad;
+  const existing = e.interventions ?? [];
+  const index = existing.findIndex(r => r.id === command.id);
+  if (index === -1) return conflict(`intervention ${command.id} does not exist`);
+  const target = existing[index]!;
+  if (target.endedAt !== undefined) return advance(e, {}, [], "applied");
+  if (Date.parse(command.at) < Date.parse(target.startedAt)) return invalid("intervention end time cannot precede start time");
+  const updated: InterventionRecord = { ...target, endedAt: command.at };
+  const next = [...existing.slice(0, index), updated, ...existing.slice(index + 1)];
+  return advance(
+    e,
+    { interventions: next },
+    [{ type: "intervention-ended", executionId: e.id, interventionId: command.id, at: command.at }],
+    "applied",
+  );
+}
+
+/** Record normalized duration and token/cost metrics observed for an execution. */
+export function recordExecutionMetrics(e: AgentExecution, command: { metrics: ExecutionMetrics; at: Timestamp }): Step {
+  if (!isTimestamp(command.at)) return invalid("at is required");
+  const bad = metricsViolations(command.metrics);
+  if (bad.length > 0) return invalid(bad[0]!);
+  return advance(e, { metrics: command.metrics }, [{ type: "metrics-recorded", executionId: e.id, at: command.at }], "applied");
+}
+
 export function executionViolations(e: AgentExecution): string[] {
   const problems: string[] = [];
   const terminal = isExecutionTerminal(e);
@@ -272,5 +365,20 @@ export function executionViolations(e: AgentExecution): string[] {
   if (e.role === "worker" && (e.protocol.length > 0 || e.commandObservations.length > 0)) problems.push("only an evaluator has protocol records");
   const frozen = e.protocol.filter(r => r.stage === "freeze");
   if (frozen.length > 1 || e.protocol.some((r, i) => protocolStages.indexOf(r.stage) !== i)) problems.push("protocol stages are in order and the freeze happens once");
+  if (e.interventions !== undefined) {
+    if (e.role === "evaluator" && e.interventions.length > 0) problems.push("evaluators cannot record human interventions");
+    const seen = new Set<string>();
+    for (const item of e.interventions) {
+      if (!isId(item.id) || seen.has(item.id) || !interventionKinds.includes(item.kind) || !isText(item.actor, 128) || !isTimestamp(item.startedAt) ||
+          (item.endedAt !== undefined && (!isTimestamp(item.endedAt) || Date.parse(item.endedAt) < Date.parse(item.startedAt)))) {
+        problems.push("intervention records must have unique ids, valid kinds and monotonic timestamps");
+        break;
+      }
+      seen.add(item.id);
+    }
+  }
+  if (e.metrics !== undefined) {
+    problems.push(...metricsViolations(e.metrics));
+  }
   return problems;
 }

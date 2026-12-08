@@ -15,9 +15,11 @@ try {
   const entries = execFileSync("tar", ["-tf", tarball], { encoding: "utf8" }).split(/\r?\n/).filter(Boolean);
   for (const name of ["LICENSE", "THIRD_PARTY_NOTICES.md"]) if (!entries.includes(`package/dist/${name}`)) throw new Error(`tarball is missing ${name}`);
   if (!entries.includes("package/native/host-process.c")) throw new Error("tarball is missing trusted-host process inspection source");
-  for (const required of [`package/prebuilds/${process.platform}-${process.arch}/peercred.node`, "package/dist/src/bin.js", "package/binding.gyp", "package/native/peercred.c", "package/dist/assets/grounds/skills/grounds/references/workflows/verify.md", "package/README.md"]) {
+  for (const required of [`package/prebuilds/${process.platform}-${process.arch}/peercred.node`, "package/dist/src/bin.js", "package/dist/ui/index.html", "package/binding.gyp", "package/native/peercred.c", "package/dist/assets/grounds/skills/grounds/references/workflows/verify.md", "package/README.md"]) {
     if (!entries.includes(required)) throw new Error(`tarball is missing ${required}`);
   }
+  if (!entries.some(entry => /^package\/dist\/ui\/assets\/[^/]+\.js$/.test(entry))) throw new Error("tarball is missing compiled UI JS bundle");
+  if (!entries.some(entry => /^package\/dist\/ui\/assets\/[^/]+\.css$/.test(entry))) throw new Error("tarball is missing compiled UI CSS bundle");
   if (entries.includes("package/vendor/mermaid.min.js")) throw new Error("tarball contains the retired contract renderer");
   const skillEntries = entries.filter(entry => /^package\/dist\/assets\/grounds\/skills\/[^/]+\/SKILL\.md$/.test(entry)).sort();
   const expectedNames = ["grounds"];
@@ -30,7 +32,7 @@ try {
     for (const name of names) {
       if (!entries.includes(`package/dist/assets/grounds/skills/${skill}/references/workflows/${name}.md`)) throw new Error(`missing workflow: ${skill}/${name}`);
     }
-    for (const shared of ["preparation.md", "contracts/v1/common.schema.json"]) {
+    for (const shared of ["preparation.md"]) {
       if (!entries.includes(`package/dist/assets/grounds/skills/${skill}/references/${shared}`)) throw new Error(`missing shared reference: ${skill}/${shared}`);
     }
   }
@@ -79,5 +81,9 @@ try {
   const task = cli("task", "create", "--title", "Package acceptance", "--criterion", "Runs from the tarball");
   const started = cli("work", "start", "--task", task.taskId, "--mode", "none");
   if (cli("work", "show", "--work", started.workId).work.head !== started.runId) throw new Error("packaged work head does not match its run");
-  console.log(`package-test: ${packed[0].filename} installed its skill and started a work from the packaged CLI.`);
+  const uiHelp = JSON.parse(execFileSync(process.execPath, [join(output, "package/dist/src/bin.js"), "ui", "--help", "--json"], {
+    cwd: output, encoding: "utf8", env: { ...process.env, GROUNDS_CONFIG: join(output, "missing-config") },
+  }));
+  if (!uiHelp.ok || !String(uiHelp.data.usage ?? "").includes("grounds ui")) throw new Error("packaged CLI cannot show `grounds ui --help`");
+  console.log(`package-test: ${packed[0].filename} installed its skill, verified dist/ui assets, and started a work from the packaged CLI.`);
 } finally { rmSync(output, { recursive: true, force: true }); }

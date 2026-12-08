@@ -1,20 +1,25 @@
 import type { SQLClient } from "../../../sql-client.js";
 import type { IntegrityReport } from "../../../store-types.js";
-import { GRADING_REQUEST_COUNTER, StorageFailure, type EvidenceRef } from "../../ports/index.js";
+import { GRADING_REQUEST_COUNTER, StorageFailure, type BlobRef } from "../../ports/index.js";
 import { decodeCompletionEvent, repositoriesOver } from "./repositories.js";
 
 /** Walk the same snapshot through the same decoders used by business reads. */
 export async function inspectWorkIntegrity(client: SQLClient): Promise<IntegrityReport> {
   const r = repositoriesOver(client, false);
   const report: IntegrityReport = { valid: true, issues: [] };
-  async function verifyRef(ref: EvidenceRef | undefined) {
-    const stored = ref && await r.evidence.describe(ref.digest);
+  async function verifyRef(ref: BlobRef | undefined) {
+    const stored = ref && await r.blobs.describe(ref.digest);
     if (!stored || stored.byteLength !== ref?.byteLength || stored.chunkCount !== ref.chunkCount) {
-      throw new StorageFailure("integrity", "archived transcript refers to missing or conflicting evidence");
+      throw new StorageFailure("integrity", "archived transcript refers to missing or conflicting blob");
     }
   }
   const scans: [string, (row: Record<string, unknown>) => Promise<unknown> | unknown][] = [
-    ["work_evidence",row => r.evidence.verify(String(row.digest))],
+    ["work_evidence", row => r.blobs.verify(String(row.digest))],
+    ["work_artifacts", async row => {
+      const artifact = await r.artifacts.get(String(row.id));
+      for (const file of artifact?.files ?? []) await verifyRef(file.content);
+    }],
+    ["work_experiment_plans", row => r.experimentPlans.get(String(row.id))],
     ["work_definitions", row => r.definitions.get(String(row.id))],
     ["work_revisions", row => r.definitions.getRevision(String(row.definition_id), String(row.id))],
     ["work_works", row => r.works.get(String(row.id))],
@@ -39,7 +44,7 @@ export async function inspectWorkIntegrity(client: SQLClient): Promise<Integrity
     ["work_intents", async row => {
       const intent = await r.intents.get(String(row.id));
       if (intent?.kind !== "managed-worker") return;
-      const job = intent.payload as {executionId: string; trace?: {raw: EvidenceRef; events: EvidenceRef}; output?: EvidenceRef; stderr?: EvidenceRef};
+      const job = intent.payload as {executionId: string; trace?: {raw: BlobRef; events: BlobRef}; output?: BlobRef; stderr?: BlobRef};
       const execution = await r.executions.get(job.executionId);
       if (!execution || execution.owner.id !== intent.subject.id) throw new StorageFailure("integrity", "managed intent refers to an unrelated execution");
       if (!job.trace && !job.output && !job.stderr && !execution.receipts.trajectory && !execution.receipts.output) return;

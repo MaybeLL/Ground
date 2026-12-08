@@ -1,5 +1,6 @@
-import {parseManagedDeclaration} from "../domain/managed-delivery.js";
-import type {CapturedArtifacts} from "../ports/index.js";
+import { createHash } from "node:crypto";
+import { finalMessageSlot, parseManagedDeclaration } from "../domain/managed-delivery.js";
+import type { CapturedArtifacts, BlobSource } from "../ports/index.js";
 import { isTerminal } from "../domain/index.js";
 import type { ManagedProcessPort, ProcessPlan, WorkerTarget } from "../ports/index.js";
 import { fail, succeed, type Outcome } from "../application/outcome.js";
@@ -12,7 +13,32 @@ type DriveObservation = {state: DriveState; detail?: string; providerStopped?: b
 export type DriveState = "running" | "blocked" | "awaiting-resume" | "terminal";
 type Deps = {repairs: ArchiveRepairs; workers:ManagedWorkers;sandboxes:SandboxProvisioning;lifecycle:SandboxLifecycle;process:ManagedProcessPort;ledgerId():Promise<string>};
 
+function utf8BlobSource(text: string): BlobSource {
+  const bytes = Buffer.from(text, "utf8");
+  const digest = "sha256:" + createHash("sha256").update(bytes).digest("hex");
+  return {
+    digest,
+    byteLength: bytes.byteLength,
+    async *open() { yield bytes; },
+  };
+}
+
 function taskPrompt(context:ManagedContext):string {
+  const finalSlot = finalMessageSlot(context.task.kind, context.task.outputs ?? []);
+  if (finalSlot) {
+    return JSON.stringify({
+      task: context.task.summary,
+      criteria: context.task.criteria,
+      ...(context.task.materialRepositories?.length ? { materials: context.task.materialRepositories.map(({ name, commit }) => ({ name, commit, path: "/grounds-materials/" + name })) } : {}),
+      context: context.task.context ?? "",
+      outputContract: {
+        type: "working",
+        capture: "final-message",
+        slot: finalSlot.key,
+        instructions: "Answer the task directly in natural language or Markdown. Do not wrap your answer in a JSON file manifest; your final message will be archived automatically as answer.md.",
+      },
+    });
+  }
   return JSON.stringify({task:context.task.summary,criteria:context.task.criteria,...(context.task.materialRepositories?.length ? {materials:context.task.materialRepositories.map(({name,commit})=>({name,commit,path:"/grounds-materials/"+name}))} : {}),...(context.run.refines ? {refinement:{parentRunId:context.run.refines,baseCommit:context.job.baseline,workspace:context.run.environment?.source==="inherited"?"retained":"fresh"}} : {}),context:context.task.context??"",outputContract:{
     ...(context.task.outputs?.length ? {slots:context.task.outputs,artifacts:"Return artifacts as an array of {slot,files:[{path,source}]}. Source files must be regular files relative to this workspace; path is the name inside the archived artifact."} : {}),
     ...(context.task.kind==="working" ? {type:"working",instructions:"Write files in the current output directory. Declare the artifact slots and relative files in a final JSON object. Read selected material repositories under /grounds-materials."} :
@@ -96,10 +122,21 @@ export class ManagedTaskDriver {
     if(observed.state!=="complete")return fail("unavailable","provider execution has no observable result");
     const captured=await this.deps.process.output(plan);
     try {
+      const outcome = observed.exitCode === 0 && !captured.providerFailed ? "succeeded" : "failed";
+      const finalSlot = finalMessageSlot(ctx.task.kind, ctx.task.outputs ?? []);
+      if (finalSlot) {
+        await this.deps.process.stop(plan, false);
+        const hasAnswer = outcome === "succeeded" && captured.message.trim().length > 0;
+        const entries = hasAnswer
+          ? [{ slot: finalSlot.key, files: [{ path: "answer.md", source: utf8BlobSource(captured.message) }] }]
+          : undefined;
+        const frozen = await this.deps.workers.freezeOutput(runId, handle, captured.trace, captured.output, captured.stderr, outcome, undefined, !hasAnswer, entries);
+        if (!frozen.ok) return frozen;
+        return this.drive(runId, allowStart);
+      }
       const declaration=parseManagedDeclaration(captured.message,ctx.task.kind,ctx.task.outputs ?? []);
       const commit=declaration?.commit ?? (!ctx.task.outputs?.length && ctx.task.kind==="coding" ? declaredCommit(captured.message) : undefined);
       let rejected = !!ctx.task.outputs?.length && !declaration;
-      const outcome = observed.exitCode === 0 && !captured.providerFailed ? "succeeded" : "failed";
       if (commit) {
         if (!ctx.baseline) return fail("conflict", "managed workspace baseline is missing");
         const exported = await this.deps.process.exportCandidate(plan, commit, allowStart);

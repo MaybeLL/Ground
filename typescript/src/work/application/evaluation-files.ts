@@ -1,6 +1,6 @@
 import type {ArchivedDigest,CodeArchivePort,WorkUnitOfWork} from "../ports/index.js";
 import type {Hasher} from "../domain/index.js";
-import {verifiedArtifact} from "./artifacts.js";
+import {readBlobBytes,verifiedArtifact} from "./artifacts.js";
 
 export type SelectedArchive = {id:string;receipt:string;artifactRunId?:string};
 type MaterialFile={blob:string;bytes:Uint8Array;executable?:true};
@@ -32,13 +32,8 @@ export class EvaluationFiles {
         const ref=saved.files.find(f=>f.path===path)?.content;
         if (!ref) return {status:"missing",reason:"material file is absent: "+path};
         if (ref.byteLength>1024*1024) return {status:"invalid",reason:"material exceeds 1 MiB"};
-        const bytes=new Uint8Array(ref.byteLength);
-        let offset=0;
-        for(let i=0;i<ref.chunkCount;i++){
-          const chunk=await r.evidence.chunk(ref.digest,i);
-          if (!chunk) return {status:"unavailable",reason:"archived artifact chunk is missing"};
-          bytes.set(chunk,offset);offset+=chunk.byteLength;
-        }
+        const bytes=await readBlobBytes(r.blobs,ref);
+        if (!bytes) return {status:"unavailable",reason:"archived artifact chunk is missing"};
         files.set(path,{blob:ref.digest,bytes});
       }
       return {status:"read",files};

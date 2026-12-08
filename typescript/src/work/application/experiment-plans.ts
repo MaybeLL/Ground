@@ -2,7 +2,8 @@ import {verifiedArtifact} from "./artifacts.js";
 import {parseTaskContent} from "../domain/index.js";
 import {parseGraderContent, digestOf, isText, launchExperimentRun, refOf, sameRef, type RevisionRef} from "../domain/index.js";
 import type {WorkRepositories} from "../ports/index.js";
-import {casesOf} from "./evaluation-suites.js";
+import {caseArtifactSlot, caseHistoricalSource, casesOf} from "./evaluation-suites.js";
+import {builtinPiJudgeGrader, type TraceInclusion} from "./rule-definitions.js";
 import {runEnvironment} from "./environment-definitions.js";
 import {once, type RequestContext} from "./requests.js";
 import {fail, fromRejection, succeed} from "./outcome.js";
@@ -10,8 +11,8 @@ import type {ArchiveRepairs} from "./archive-repairs.js";
 
 type Pinned = {[K in keyof RevisionRef]:RevisionRef[K]};
 type ArchiveSource = {runId:string;deliveryId:string;receipt:string;commit:string|null;artifactSlot?:string};
-type Requirement = {key:string;grader:Pinned;scale:{form:"numeric";min:number;max:number} | {form:"criteria"} | {form:"category";categories:string[]};materials:{id:string;digest:string}[]};
-type CasePlan = {key:string;task:Pinned;environment:Pinned;source:ArchiveSource;materialSources:ArchiveSource[];
+type Requirement = {key:string;grader:Pinned;scale:{form:"numeric";min:number;max:number} | {form:"criteria"} | {form:"category";categories:string[]};materials:{id:string;digest:string}[];includeTrace?:TraceInclusion};
+type CasePlan = {key:string;task:Pinned;environment?:Pinned;source?:ArchiveSource;artifactSlot?:string;materialSources:ArchiveSource[];
   repository:{repositoryPath:string;baseline:string;remote:string}|{repositoryPath:string;baseline:null;remote:null};requirements:Requirement[]};
 export type ExperimentPlan = {id:string;name:string;suite:Pinned;agent:Pinned;cases:CasePlan[];createdAt:string};
 type CaseOverride = {repositoryPath:string};
@@ -21,6 +22,8 @@ type Dependencies = RequestContext & {repairs:ArchiveRepairs;
   source:{freezeSource(path:string,baseline:string,remote:string):Promise<CasePlan["repository"]>}};
 
 export async function readExperiment(r:WorkRepositories,id:string) {
+  const stored = await r.experimentPlans.get(id);
+  if (stored) return stored as unknown as ExperimentPlan;
   const record = await r.intents.get(id);
   return record?.kind === "experiment-plan" && record.state === "completed" ? record.payload as ExperimentPlan : undefined;
 }
@@ -81,7 +84,10 @@ export class ExperimentPlans {
         if (!task || !sameRef(refOf(task),item.taskRevision)) return fail("conflict","a frozen case task is missing");
         const environment = await runEnvironment(r,task);
         if (!environment.ok) return environment;
-        if (!environment.value) return fail("invalid","a managed experiment case requires an environment");
+        const parsedTask = parseTaskContent(task.content);
+        if (!parsedTask.ok) return fromRejection(parsedTask.error);
+        const isDirectWorking = item.origin?.type === "direct" && parsedTask.value.kind === "working";
+        if (!environment.value && !isDirectWorking) return fail("invalid","a managed experiment case requires an environment");
         const repository = pinned.get(item.key)!;
         const archive = (s:ArchiveSource):ArchiveSource => ({runId:s.runId,deliveryId:s.deliveryId,receipt:s.receipt,commit:s.commit,...(s.artifactSlot ? {artifactSlot:s.artifactSlot} : {})});
         const requirements: Requirement[] = [];
@@ -90,20 +96,32 @@ export class ExperimentPlans {
           if (!revision || !sameRef(refOf(revision),binding.graderRevision)) return fail("conflict","frozen grading requirement is missing");
           const parsed = parseGraderContent(revision.content);
           if (!parsed.ok) return fromRejection(parsed.error);
+          const piGrader = builtinPiJudgeGrader(revision.content);
+          const includeTrace = binding.includeTrace ?? piGrader?.includeTrace;
           const reference = binding.materials.find(m=>m.role === "reference-answer");
           const materials = parsed.value.strategy !== "rule" ? binding.materials.map((m,ordinal)=>({id:"suite-material-"+ordinal,digest:m.digest})) :
             [...(reference ? [{id:"reference-answer",digest:reference.digest}] : []),{id:"suite-snapshot",digest:suite.digest}];
-          requirements.push({key:binding.key,grader:{...binding.graderRevision},scale:parsed.value.scale.form === "category" ? {form:"category",categories:[...parsed.value.scale.categories]} : {...parsed.value.scale},materials});
+          requirements.push({key:binding.key,grader:{...binding.graderRevision},scale:parsed.value.scale.form === "category" ? {form:"category",categories:[...parsed.value.scale.categories]} : {...parsed.value.scale},materials,...(includeTrace && includeTrace !== "none" ? {includeTrace} : {})});
         }
-        cases.push({key:item.key,task:{...item.taskRevision},environment:{...environment.value.revision},source:archive(item.source), repository,
-          materialSources:item.bindings.map(b=>archive(b.materialSource)),requirements});
+        const historicalSource = caseHistoricalSource(item);
+        const artifactSlot = caseArtifactSlot(item);
+        const materialSources = item.bindings.flatMap(b => b.materialSource ? [archive(b.materialSource)] : []);
+        cases.push({
+          key: item.key,
+          task: { ...item.taskRevision },
+          ...(environment.value ? { environment: { ...environment.value.revision } } : {}),
+          ...(historicalSource ? { source: archive(historicalSource) } : {}),
+          ...(artifactSlot !== undefined ? { artifactSlot } : {}),
+          repository,
+          materialSources,
+          requirements,
+        });
       }
       const at = this.deps.now(), id = this.deps.newId();
       const plan:ExperimentPlan = {id,name:input.name,suite:{...refOf(suite)},agent:{...refOf(agent)},cases,createdAt:at};
       const digest = digestOf(plan,this.deps.hash);
       if (!digest.ok) return fromRejection(digest.error);
-      await r.intents.register({id,requestId:"plan-"+id,requestHash:digest.value,kind:"experiment-plan",subject:{type:"experiment",id},
-        state:"completed",payload:plan,result:{digest:digest.value},createdAt:at,updatedAt:at,version:1});
+      await r.experimentPlans.save(plan as unknown as import("../ports/index.js").ExperimentPlanRecord);
       return succeed({experimentId:id,digest:digest.value,caseCount:cases.length});
     });
   }
@@ -121,7 +139,7 @@ export class ExperimentPlans {
     if (!plan) return fail("not-found","experiment does not exist");
     const checked = new Set<string>();
     for (const item of plan.cases) {
-      for (const source of [item.source,...item.materialSources]) {
+      for (const source of [...(item.source ? [item.source] : []), ...item.materialSources]) {
         const key = JSON.stringify([item.repository.repositoryPath,source]);
         if (checked.has(key)) continue;
         if (source.artifactSlot !== undefined) {
@@ -167,6 +185,10 @@ export class ExperimentPlans {
       }
       return succeed({plan,batches});
     });
+  }
+
+  async list() {
+    return this.deps.units.run("read", async r => succeed({ experiments: await r.experimentPlans.list() }));
   }
 }
 

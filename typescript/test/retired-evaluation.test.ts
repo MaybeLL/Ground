@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runCLI } from "../src/cli.js";
-import { assertContract } from "./schema-fixture.js";
+import { skillNames } from "../src/skill-assets.js";
+import { assertCliEnvelope } from "./cli-envelope.js";
 
 const call = async (args: string[]) => {
   const lines: string[] = [];
@@ -26,7 +27,7 @@ test("retired eval commands and help are rejected before opening storage or touc
       assert.equal(result.ok, false);
       assert.equal(result.error.code, "VALIDATION_ERROR");
       assert.match(result.error.message + JSON.stringify(result.error.details), /command is not implemented: eval/);
-      assertContract("cli-envelope.schema.json", result);
+      assertCliEnvelope(result);
     }
     for (const args of [["eval", "--help"], ["eval", "qa", "publish", "--help"], ["help", "eval"]]) {
       const { status, result } = await call(args);
@@ -43,16 +44,8 @@ test("retired eval commands and help are rejected before opening storage or touc
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-test("retired evaluation result contracts and skill names are not advertised or accepted", () => {
-  const root = new URL("../../docs/contracts/v1/", import.meta.url);
-  for (const file of ["eval.schema.json", "eval-list.schema.json", "qa-candidate.schema.json", "qa-draft.schema.json", "source-clue.schema.json"]) {
-    assert.equal(existsSync(new URL(file, root)), false);
+test("retired evaluation skill names are not advertised", () => {
+  for (const name of ["grounds-eval", "grounds-knowledge-improve"]) {
+    assert.equal((skillNames as readonly string[]).includes(name), false);
   }
-  for (const data of [
-    { result_type: "patchledger.result.eval/v1", command: "eval.experiment.list", payload: [] },
-    { result_type: "patchledger.result.eval-list/v1", command: "eval.run.list", kind: "run", items: [], page: { limit: 50, has_more: false, sort: "id:asc" } },
-    ...["grounds-eval", "grounds-knowledge-improve"].map(name => ({
-      result_type: "patchledger.result.skill-install/v1", command: "install.skill", target_path: "/tmp/skills", skills: [{ name, path: `/tmp/skills/${name}` }],
-    })),
-  ]) assert.throws(() => assertContract("command-results.schema.json", data));
 });

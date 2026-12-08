@@ -1,5 +1,5 @@
 import { digestOf, importTranscript, isDigest, isId, type TranscriptImport, type FrozenTrace } from "../domain/index.js";
-import type { CapturedTrace, EvidenceSource, ProviderName, TraceCapturePort } from "../ports/index.js";
+import type { BlobSource, CapturedTrace, ProviderName, TraceCapturePort } from "../ports/index.js";
 import { fail, fromRejection, succeed, type Outcome } from "./outcome.js";
 import { once, type RequestContext } from "./requests.js";
 
@@ -7,7 +7,7 @@ export class ProviderTraces {
   constructor(private readonly ctx: RequestContext, private readonly capture: TraceCapturePort) {}
 
   async import(input: { requestId: string; runId: string; sessionId: string; provider: ProviderName; digest: string }, path: string): Promise<Outcome<{runId:string;trace:FrozenTrace}>> {
-    if (![input.requestId,input.runId,input.sessionId].every(isId) || !isDigest(input.digest) || !["codex","claude-code"].includes(input.provider)) return fail("invalid","expected a provider, run, external session and SHA-256 digest");
+    if (![input.requestId,input.runId,input.sessionId].every(isId) || !isDigest(input.digest) || !["codex","claude-code","pi"].includes(input.provider)) return fail("invalid","expected a provider, run, external session and SHA-256 digest");
     const request = {requestId:input.requestId,subject:{type:"task_run",id:input.runId},kind:"import-provider-trace",input};
     const prior = await this.ctx.units.run("read",r=>r.intents.findByRequest(input.requestId));
     if (prior) {
@@ -27,15 +27,15 @@ export class ProviderTraces {
         if (!run) return fail("not-found","run does not exist");
         const updated = importTranscript(run,{sessionId:input.sessionId,ref:"sql-evidence:"+input.digest,digest:input.digest,coverage:"partial",trace:trace.descriptor,at:this.ctx.now()});
         if (!updated.ok) return fromRejection(updated.error);
-        await r.evidence.put(trace.raw);
-        await r.evidence.put(trace.events);
+        await r.blobs.put(trace.raw);
+        await r.blobs.put(trace.events);
         if (updated.value.state !== run) await r.taskRuns.save(updated.value.state,run.version);
         return succeed({runId:input.runId,trace:trace.descriptor});
       });
     } finally { await trace.dispose(); }
   }
 
-  async importRaw(input:{requestId:string;runId:string;sessionId:string;digest:string;coverage:TranscriptImport["coverage"]},capture:()=>Promise<{source:EvidenceSource;dispose():Promise<void>}>) {
+  async importRaw(input:{requestId:string;runId:string;sessionId:string;digest:string;coverage:TranscriptImport["coverage"]},capture:()=>Promise<{source:BlobSource;dispose():Promise<void>}>) {
     if (![input.requestId,input.runId,input.sessionId].every(isId) || !isDigest(input.digest) || !["full","partial","unknown"].includes(input.coverage)) {
       return fail("invalid","expected a run, external session, coverage and SHA-256 digest");
     }
@@ -54,7 +54,7 @@ export class ProviderTraces {
       return await once(this.ctx,request,async r=>{
         const run=await r.taskRuns.get(input.runId,{lock:true});
         if (!run) return fail("not-found","run does not exist");
-        const raw=await r.evidence.put(file.source);
+        const raw=await r.blobs.put(file.source);
         const next=importTranscript(run,{sessionId:input.sessionId,digest:raw.digest,ref:"sql-evidence:"+raw.digest,coverage:input.coverage,raw,at:this.ctx.now()});
         if (!next.ok) return fromRejection(next.error);
         if (next.value.state!==run) await r.taskRuns.save(next.value.state,run.version);
@@ -82,7 +82,7 @@ export class ProviderTraces {
       const ref = stream === "raw" ? trace?.raw ?? raw : trace?.events;
       if (!ref) return fail("not-found","run has no archived trace with this digest and stream");
       if (ordinal >= ref.chunkCount) return fail("not-found","chunk is outside the archived stream");
-      const data = await r.evidence.chunk(ref.digest,ordinal);
+      const data = await r.blobs.chunk(ref.digest,ordinal);
       if (!data) return fail("unavailable","archived evidence chunk is missing");
       return succeed({runId,stream,ordinal,ref,data});
     });

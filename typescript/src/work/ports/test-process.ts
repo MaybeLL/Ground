@@ -1,8 +1,8 @@
-import type { EvidenceSource } from "./evidence.js";
+import type { BlobSource } from "./blob-store.js";
 import type { RuntimeLocation, RuntimeOwner, RuntimeWorkspace } from "./sandbox-runtime.js";
 export type EvaluatorTarget = {owner:RuntimeOwner;location:RuntimeLocation;containerId:string};
 export type StepRead = {state:"running" | "awaiting-resume";providerStopped?:boolean} | {state:"stopped";exitCode?:number};
-export type TestStreams = Partial<Record<"stdout"|"stderr",{source:EvidenceSource;observedBytes?:number}>>;
+export type TestStreams = Partial<Record<"stdout"|"stderr",{source:BlobSource;observedBytes?:number}>>;
 export interface TestProcessPort {
   prepareGate(owner:RuntimeOwner,runId:string,repository:string,items:readonly {type:"candidate"|"artifact";id:string;archiveId:string;receipt:string}[],
     environment:{config:string;lockfile:string|null;imageDigest:string},taskMaterials:readonly import("../domain/index.js").MaterialRepository[]):Promise<RuntimeWorkspace>;
