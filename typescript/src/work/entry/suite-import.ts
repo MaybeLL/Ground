@@ -188,6 +188,25 @@ function collectMaterials(entry: Record<string, unknown>, baseDir: string, prefi
   return materials;
 }
 
+export function parseSuiteImportText(params: {
+  text: string;
+  formatHint?: "json" | "yaml";
+  baseDir?: string;
+  requestId: string;
+  nameOverride?: string;
+  suiteId?: string;
+  expectedSeq: number;
+}): ImportSuiteInput {
+  const baseDir = params.baseDir ?? process.cwd();
+  let doc: unknown;
+  if (params.formatHint === "json" || params.text.trimStart().startsWith("{")) {
+    try { doc = JSON.parse(params.text); } catch { throw validation("file", "invalid JSON suite import document"); }
+  } else {
+    doc = safeYAMLToJS<unknown>(Buffer.from(params.text, "utf8"), "file");
+  }
+  return buildSuiteImportInput(doc, baseDir, params);
+}
+
 export function loadSuiteImportFile(params: {
   filePath: string;
   requestId: string;
@@ -207,6 +226,14 @@ export function loadSuiteImportFile(params: {
   } else {
     doc = safeYAMLToJS<unknown>(rawBytes, "file");
   }
+  return buildSuiteImportInput(doc, baseDir, params);
+}
+
+function buildSuiteImportInput(
+  doc: unknown,
+  baseDir: string,
+  params: { requestId: string; nameOverride?: string; suiteId?: string; expectedSeq: number },
+): ImportSuiteInput {
 
   if (!isObject(doc)) throw validation("file", "suite import document must be an object");
   if (doc.format !== "grounds.suite-import/v1") {

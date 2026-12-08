@@ -20,6 +20,7 @@ export interface WorkApplication {
   readonly runtimeRouter: import("./runtime-router.js").RuntimeRouter;
   readonly intervention: import("./container-intervention.js").ContainerIntervention;
   readonly piJudge: import("./pi-judge.js").PiJudgeService;
+  readonly workbench: import("./workbench-queries.js").WorkbenchQueries;
   readonly lifecycle: import("./sandbox-lifecycle.js").SandboxLifecycle;
   readonly sandboxes: import("./sandbox-provisioning.js").SandboxProvisioning;
   readonly suites: import("./evaluation-suites.js").EvaluationSuites;

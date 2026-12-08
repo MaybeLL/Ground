@@ -47,9 +47,11 @@ export interface DefinitionRepository extends AggregateRepository<Definition> {
   latestRevision(definitionId: Id): Promise<Revision | undefined>;
 }
 export interface WorkRepository extends AggregateRepository<Work> {
+  list(limit?: number): Promise<Work[]>;
   listByTask(taskDefinitionId: Id): Promise<Work[]>;
 }
 export interface TaskRunRepository extends AggregateRepository<TaskRun> {
+  listRecent(limit?: number): Promise<TaskRun[]>;
   listByWork(workId: Id): Promise<TaskRun[]>;
   listRefinements(runId: Id): Promise<TaskRun[]>;
   findByWorkerExecution(executionId: Id): Promise<TaskRun | undefined>;
@@ -68,6 +70,7 @@ export interface GradingRepository extends AggregateRepository<GradingRecord> {
   findByEvaluatorExecution(executionId: Id): Promise<GradingRecord | undefined>;
 }
 export interface ExperimentRepository extends AggregateRepository<ExperimentRun> {
+  list(limit?: number): Promise<ExperimentRun[]>;
   memberProgress(batchId:Id):Promise<{key:string;runId:string|null;status:TaskRun["status"]|null}[]>;
   /** The batch member whose task run was requested under this identity. */
   findMemberByRequest(taskRunRequestId: Id): Promise<{ experimentRunId: Id; key: string } | undefined>;

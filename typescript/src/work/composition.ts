@@ -12,6 +12,7 @@ import { SandboxV2TaskRunner } from "./driver/sandbox-v2-task-runner.js";
 import { ContainerIntervention } from "./application/container-intervention.js";
 import { PiJudgeService } from "./application/pi-judge.js";
 import { RuntimeRouter } from "./application/runtime-router.js";
+import { WorkbenchQueries } from "./application/workbench-queries.js";
 import { DurableSandboxLauncher } from "./adapters/devcontainer/launch.js";
 import {DevcontainerBuilds} from "./adapters/devcontainer/build.js";
 import { pinnedConfig } from "./adapters/devcontainer/config.js";
@@ -108,7 +109,8 @@ export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedT
     now: shared.clock.now,
     newId: newUUIDv7,
   });
+  const workbench = new WorkbenchQueries({ ctx: context, router: runtimeRouter, ledgerId });
   const tasks = new TaskDefinitions(shared);
   const quickRun = new QuickRunWorkflow({ environments, agents, tasks, exec, v2Driver });
-  return { evaluators,artifacts,experiments,members,experimentResults:new ExperimentResults(context),experimentComparison:new ExperimentComparison(context),tests,testDriver,workers,driver,v2Driver,quickRun,agents, traces:new ProviderTraces(context,new ProviderTraceCapture()), lifecycle, sandboxes, environments, runtimeRouter, intervention, piJudge, rules, suites, repairs, tasks, exec, grading: new Grading(shared), delivery };
+  return { evaluators,artifacts,experiments,members,experimentResults:new ExperimentResults(context),experimentComparison:new ExperimentComparison(context),tests,testDriver,workers,driver,v2Driver,quickRun,agents, traces:new ProviderTraces(context,new ProviderTraceCapture()), lifecycle, sandboxes, environments, runtimeRouter, intervention, piJudge, workbench, rules, suites, repairs, tasks, exec, grading: new Grading(shared), delivery };
 }

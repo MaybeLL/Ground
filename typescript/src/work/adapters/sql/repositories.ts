@@ -95,9 +95,11 @@ class SqlDefinitions extends SqlRepository<Definition> implements DefinitionRepo
 }
 
 class SqlWorks extends SqlRepository<Work> implements WorkRepository {
+  list(limit = 200) { return this.table.select("1 = 1", [], "id DESC", limit); }
   listByTask(taskDefinitionId: Id) { return this.table.select("task_definition_id = ?", [taskDefinitionId], "id"); }
 }
 class SqlTaskRuns extends SqlRepository<TaskRun> implements TaskRunRepository {
+  listRecent(limit = 200) { return this.table.select("1 = 1", [], "id DESC", limit); }
   listByWork(workId: Id) { return this.table.select("work_id = ?", [workId], "id"); }
   listRefinements(runId: Id) { return this.table.select("refines_id = ?", [runId], "id"); }
   async findByWorkerExecution(executionId: Id) { return (await this.table.select("worker_execution_id = ?", [executionId]))[0]; }
@@ -117,6 +119,17 @@ class SqlGradings extends SqlRepository<GradingRecord> implements GradingReposit
 
 class SqlExperiments implements ExperimentRepository {
   constructor(private readonly table: AggregateTable<ExperimentRun>, private readonly client: SQLClient, private readonly writable: boolean) {}
+
+  async list(limit = 200): Promise<ExperimentRun[]> {
+    const bound = Math.max(0, Math.floor(limit));
+    const rows = await this.client.all<Record<string, unknown>>(`SELECT id FROM work_experiment_runs ORDER BY id DESC LIMIT ${bound}`, []);
+    const out: ExperimentRun[] = [];
+    for (const row of rows) {
+      const run = await this.get(textOf(row.id));
+      if (run) out.push(run);
+    }
+    return out;
+  }
 
   async memberProgress(batchId:Id) {
     const rows = await this.client.all<Record<string, unknown>>(

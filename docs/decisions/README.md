@@ -16,3 +16,4 @@ Short, binding design constraints (**one constraint per file, ≤ 1000 chars**).
 | [0008](0008-dual-source-suites-and-honest-comparison.md) | 双源评测集；冻结环境解析表与成员；跨批次对照诚实披露覆盖分母与隔离差异 | 评测集与对照 | Active (implemented) |
 | [0009](0009-crash-reconciliation-and-idempotent-admission.md) | 幂等受理；取消确认停止；崩溃只核对不自动重跑模型；外部会话不移交 Sandbox | 调度与恢复 | Active (implemented) |
 | [0010](0010-no-legacy-migration-and-standalone-env-grant.md) | 不留旧表迁移代码；独立 `env` 凭据/共享服务必须核验本机显式仓库授权 | 退役与独立 `env` | Active (`env` pending independent review) |
+| [0011](0011-local-web-ui-boundary.md) | `grounds ui` 仅监听本机回环 + 随机 Token 防 CSRF；Web 保持薄壳不写领域状态机 | 本地 Web 工作台 | Active (in progress: M3) |
