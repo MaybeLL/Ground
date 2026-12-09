@@ -14,7 +14,7 @@ import { installationStatus } from "./installation-status.js";
 import { cliVersion } from "./runtime-version.js";
 import { composeWork } from "./work/composition.js";
 import { managedAgentCapacity, setManagedAgentCapacity, notifyManaged, observeManagedHost, batchNotificationId, batchHostObservation } from "./managed-host-client.js";
-import { executeWorkCommand, startWorkbenchServer, WORK_GROUPS, WORK_WRITE_ACTIONS, workHelp } from "./work/entry/index.js";
+import { defaultCliTerminalIO, executeWorkCommand, startWorkbenchServer, WORK_GROUPS, WORK_WRITE_ACTIONS, workHelp, type CliTerminalIO } from "./work/entry/index.js";
 
 export interface Warning { code: string; message: string }
 export interface SuccessEnvelope { format: "patchledger.cli/v1"; ok: true; operation_id?: string; data: unknown; warnings: Warning[] }
@@ -28,6 +28,7 @@ export interface CLIIO {
   cwd?: string;
   isTTY?: boolean;
   prompt?: (question: string) => Promise<string>;
+  terminal?: CliTerminalIO;
 }
 
 const stdout = (io: CLIIO, line: string): void => (io.stdout ?? ((value) => process.stdout.write(value + "\n")))(line);
@@ -431,7 +432,7 @@ export const execute = async (argv: string[], io: CLIIO = {}): Promise<unknown> 
     const opened = await openStore(value(args, "config"));
     try {
       const app=composeWork(opened.store);
-      const data=await executeWorkCommand(args,{app,cwd,artifactFile:file=>captureArtifactFile(resolve(cwd,file)),readFile:path=>readFileSync(resolve(cwd,path),"utf8")}) as Record<string,unknown>;
+      const data=await executeWorkCommand(args,{app,cwd,artifactFile:file=>captureArtifactFile(resolve(cwd,file)),readFile:path=>readFileSync(resolve(cwd,path),"utf8"),terminal:io.terminal ?? defaultCliTerminalIO(io.signal)}) as Record<string,unknown>;
       if(group==="work" && typeof data.runId==="string" && ["start","start-run","continue","branch","resume-managed","cancel"].includes(action)){
         let id=typeof data.executionId==="string" ? data.executionId : undefined;
         if(!id && action==="cancel") {

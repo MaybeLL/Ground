@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import {
   acceptExecution,
@@ -20,7 +21,9 @@ import {
 import { composeWork } from "../src/work/composition.js";
 import { ContainerIntervention } from "../src/work/application/container-intervention.js";
 import { RuntimeRouter } from "../src/work/application/runtime-router.js";
-import { executeWorkCommand, WORK_WRITE_ACTIONS } from "../src/work/entry/work-cli.js";
+import { WorkbenchQueries } from "../src/work/application/workbench-queries.js";
+import { executeWorkCommand, WORK_WRITE_ACTIONS, workHelp } from "../src/work/entry/work-cli.js";
+import type { CliTerminalIO } from "../src/work/entry/cli-shell.js";
 import { SqlWorkUnitOfWork } from "../src/work/adapters/index.js";
 import { probeMicrosandbox } from "../src/work/adapters/microsandbox/index.js";
 import { openLedger } from "./backends.js";
@@ -316,6 +319,265 @@ test("CLI entry: define-oci-environment, runtime-select, intervene, end-interven
     );
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
+    await fixture.close();
+  }
+});
+
+test("CLI native PTY shell (`grounds work shell`): bridges TTY I/O & resize, restores raw mode, detaches without killing container, and guards experiments", async () => {
+  assert.ok(WORK_WRITE_ACTIONS.has("work:shell"));
+  assert.match(workHelp(), /work shell --run RUN/);
+
+  const fixture = await openLedger("sqlite");
+  try {
+    const units = new SqlWorkUnitOfWork(fixture.store);
+    const ledgerId = async () => (await fixture.store.inspect()).database_id;
+    const baseApp = composeWork(fixture.store);
+    const memoryRuntime = new MemorySandboxRuntimeV2({ descriptor: { backend: "microsandbox" } });
+    // Wrap openInteractiveShell with a live bidirectional PTY stream (mirrors real Microsandbox/Docker PTY)
+    const recordedResizes: Array<{ rows: number; cols: number }> = [];
+    const recordedShellOpts: Array<{ cwd?: string; argv?: readonly string[] }> = [];
+    const origOpenShell = memoryRuntime.openInteractiveShell.bind(memoryRuntime);
+    memoryRuntime.openInteractiveShell = async (owner, instanceId, opts) => {
+      recordedShellOpts.push(opts ?? {});
+      const base = await origOpenShell(owner, instanceId, opts);
+      const queue: Array<import("../src/work/ports/index.js").TerminalEvent> = [];
+      let waiter: (() => void) | undefined;
+      let closed = false;
+      const push = (ev: import("../src/work/ports/index.js").TerminalEvent) => {
+        queue.push(ev);
+        const w = waiter;
+        waiter = undefined;
+        w?.();
+      };
+      push({
+        type: "output",
+        chunk: { cursor: "0", timestamp: Date.now(), source: "output", data: new TextEncoder().encode("ready$\n") },
+      });
+      const events: AsyncIterable<import("../src/work/ports/index.js").TerminalEvent> = {
+        async *[Symbol.asyncIterator]() {
+          while (true) {
+            if (queue.length > 0) {
+              const ev = queue.shift()!;
+              yield ev;
+              if (ev.type === "completed") return;
+              continue;
+            }
+            if (closed) return;
+            await new Promise<void>(resolve => { waiter = resolve; });
+          }
+        },
+      };
+      return {
+        access: "interactive",
+        events,
+        async writeStdin(data: Uint8Array) {
+          await base.writeStdin?.(data);
+          const text = new TextDecoder().decode(data);
+          push({ type: "output", chunk: { cursor: "1", timestamp: Date.now(), source: "output", data } });
+          if (text.includes("exit")) {
+            closed = true;
+            push({ type: "completed", observation: { jobId: "shell-live", state: "exited", exitCode: 0 } });
+          }
+        },
+        async resize(rows: number, cols: number) {
+          recordedResizes.push({ rows, cols });
+          await base.resize?.(rows, cols);
+        },
+        async detach() {
+          closed = true;
+          const w = waiter;
+          waiter = undefined;
+          w?.();
+          await base.detach();
+        },
+      };
+    };
+    const router = new RuntimeRouter([
+      { backend: "microsandbox", runtime: memoryRuntime, probe: async () => ({ available: true }) },
+    ]);
+    const workbench = new WorkbenchQueries({ ctx: { units, hash, now: () => T0, newId: () => "wb-cli-shell" }, router, ledgerId });
+    const app = { ...baseApp, runtimeRouter: router, workbench };
+
+    const lid = await ledgerId();
+    const ociEnv = { format: "grounds.oci/v1" as const, image: "alpine:latest", network: { mode: "default" as const } };
+
+    // 1. Seed a running managed dev container + run
+    const devOwner = { ledgerId: lid, sandboxId: "sb-shell-dev" };
+    const devInst = await memoryRuntime.ensureUp(devOwner, { environment: ociEnv, mounts: [], detached: true });
+    await seedManagedRun(units, { runId: "run-shell-dev", sandboxId: "sb-shell-dev", instanceId: devInst.instanceId });
+
+    // Virtual TTY with raw mode & resize tracking
+    const makeVirtualTerminal = (signal?: AbortSignal) => {
+      const rawModes: boolean[] = [];
+      const stdin = Object.assign(new PassThrough(), {
+        isTTY: true,
+        setRawMode(mode: boolean) { rawModes.push(mode); },
+      });
+      const outChunks: Buffer[] = [];
+      const stdout = Object.assign(new PassThrough(), {
+        isTTY: true,
+        rows: 24,
+        columns: 80,
+      });
+      stdout.on("data", chunk => outChunks.push(Buffer.from(chunk)));
+      const errChunks: Buffer[] = [];
+      const stderr = new PassThrough();
+      stderr.on("data", chunk => errChunks.push(Buffer.from(chunk)));
+      const terminal: CliTerminalIO = { stdin, stdout, stderr, ...(signal ? { signal } : {}) };
+      return {
+        terminal,
+        stdin,
+        stdout,
+        rawModes,
+        outText: () => Buffer.concat(outChunks).toString("utf8"),
+        errText: () => Buffer.concat(errChunks).toString("utf8"),
+      };
+    };
+
+    const vt1 = makeVirtualTerminal();
+    const shellPromise = executeWorkCommand(
+      {
+        positionals: ["work", "shell"],
+        values: {
+          "operation-id": "op-shell-1",
+          run: "run-shell-dev",
+          workdir: "/workspace",
+          cmd: ["/bin/sh"],
+          reason: "inspect failing test",
+        },
+      },
+      {
+        app,
+        cwd: process.cwd(),
+        readFile: () => { throw new Error("unused"); },
+        artifactFile: async () => { throw new Error("unused"); },
+        terminal: vt1.terminal,
+      },
+    ) as Promise<{
+      runId: string;
+      interventionId: string;
+      autonomy: string;
+      instanceId: string;
+      backend: string;
+      detached: boolean;
+      exitCode?: number;
+    }>;
+
+    // Wait briefly for attach banner, send resize + stdin command, then exit shell
+    await new Promise(r => setTimeout(r, 20));
+    vt1.stdout.rows = 40;
+    vt1.stdout.columns = 120;
+    vt1.stdout.emit("resize");
+    vt1.stdin.write("echo hello-cli-pty\n");
+    vt1.stdin.write("exit\n");
+
+    const res1 = await shellPromise;
+    assert.equal(res1.runId, "run-shell-dev");
+    assert.equal(res1.autonomy, "human-assisted");
+    assert.equal(res1.instanceId, devInst.instanceId);
+    assert.equal(res1.backend, "microsandbox");
+    assert.equal(res1.detached, true);
+    assert.equal(res1.exitCode, 0);
+    assert.match(vt1.errText(), /Attached to microsandbox container/);
+    assert.match(vt1.outText(), /hello-cli-pty/);
+    assert.deepEqual(recordedShellOpts[0], { cwd: "/workspace", argv: ["/bin/sh"] });
+    assert.deepEqual(recordedResizes, [{ rows: 24, cols: 80 }, { rows: 40, cols: 120 }]);
+    // Raw mode must be enabled on attach and restored to false on exit
+    assert.deepEqual(vt1.rawModes, [true, false]);
+
+    // Container must remain running after detach, and intervention must be cleanly closed
+    const observed1 = await memoryRuntime.observe(devOwner);
+    assert.equal(observed1?.state, "running");
+    const summary1 = await app.intervention.inspect("run-shell-dev");
+    assert.ok(summary1.ok);
+    assert.equal(summary1.value.autonomy, "human-assisted");
+    assert.equal(summary1.value.interventions.length, 1);
+    assert.equal(summary1.value.interventions[0]?.kind, "container-shell");
+    assert.ok(summary1.value.interventions[0]?.endedAt, "detaching CLI shell must close the intervention record");
+
+    // 2. AbortSignal / external SIGTERM cleanly detaches without killing the container
+    const ac = new AbortController();
+    const vt2 = makeVirtualTerminal(ac.signal);
+    const shellPromise2 = executeWorkCommand(
+      {
+        positionals: ["work", "shell"],
+        values: { "operation-id": "op-shell-2", run: "run-shell-dev" },
+      },
+      {
+        app,
+        cwd: process.cwd(),
+        readFile: () => { throw new Error("unused"); },
+        artifactFile: async () => { throw new Error("unused"); },
+        terminal: vt2.terminal,
+      },
+    ) as Promise<{ detached: boolean }>;
+
+    await new Promise(r => setTimeout(r, 20));
+    ac.abort();
+    const res2 = await shellPromise2;
+    assert.equal(res2.detached, true);
+    assert.deepEqual(vt2.rawModes, [true, false]);
+    assert.equal((await memoryRuntime.observe(devOwner))?.state, "running");
+    const summary2 = await app.intervention.inspect("run-shell-dev");
+    assert.ok(summary2.ok);
+    assert.equal(summary2.value.interventions.length, 2);
+    assert.ok(summary2.value.interventions[1]?.endedAt);
+
+    // 3. Experiment run MUST be rejected before touching runtime or polluting autonomy
+    const expOwner = { ledgerId: lid, sandboxId: "sb-shell-exp" };
+    const expInst = await memoryRuntime.ensureUp(expOwner, { environment: ociEnv, mounts: [], detached: true });
+    await seedManagedRun(units, { runId: "run-shell-exp", sandboxId: "sb-shell-exp", instanceId: expInst.instanceId, inExperiment: true });
+    const vtExp = makeVirtualTerminal();
+    await assert.rejects(
+      () => executeWorkCommand(
+        {
+          positionals: ["work", "shell"],
+          values: { "operation-id": "op-shell-exp", run: "run-shell-exp" },
+        },
+        {
+          app,
+          cwd: process.cwd(),
+          readFile: () => { throw new Error("unused"); },
+          artifactFile: async () => { throw new Error("unused"); },
+          terminal: vtExp.terminal,
+        },
+      ),
+      /forbid interactive container shells/i,
+    );
+    assert.deepEqual(vtExp.rawModes, []);
+    const expSummary = await app.intervention.inspect("run-shell-exp");
+    assert.ok(expSummary.ok);
+    assert.equal(expSummary.value.autonomy, "autonomous");
+    assert.equal(expSummary.value.interventions.length, 0);
+
+    // 4. Stopped container fails cleanly without polluting autonomy
+    const stoppedOwner = { ledgerId: lid, sandboxId: "sb-shell-stopped" };
+    const stoppedInst = await memoryRuntime.ensureUp(stoppedOwner, { environment: ociEnv, mounts: [], detached: true });
+    await memoryRuntime.stop(stoppedOwner, stoppedInst.instanceId);
+    await seedManagedRun(units, { runId: "run-shell-stopped", sandboxId: "sb-shell-stopped", instanceId: stoppedInst.instanceId });
+    const vtStopped = makeVirtualTerminal();
+    await assert.rejects(
+      () => executeWorkCommand(
+        {
+          positionals: ["work", "shell"],
+          values: { "operation-id": "op-shell-stopped", run: "run-shell-stopped" },
+        },
+        {
+          app,
+          cwd: process.cwd(),
+          readFile: () => { throw new Error("unused"); },
+          artifactFile: async () => { throw new Error("unused"); },
+          terminal: vtStopped.terminal,
+        },
+      ),
+      /not running/i,
+    );
+    assert.deepEqual(vtStopped.rawModes, []);
+    const stoppedSummary = await app.intervention.inspect("run-shell-stopped");
+    assert.ok(stoppedSummary.ok);
+    assert.equal(stoppedSummary.value.autonomy, "autonomous");
+    assert.equal(stoppedSummary.value.interventions.length, 0);
+  } finally {
     await fixture.close();
   }
 });
