@@ -6,6 +6,16 @@ Public npm packages `@maybell/grounds` and `@maybell/grounds-tui` are available 
 
 The `v0.2.51` tag is retained for traceability. Its release workflow was canceled with macOS 14 jobs queued during GitHub's [announced retirement and brownout period](https://github.blog/changelog/2026-10-01-github-actions-macos-14-runner-image-retirement/); no release assets or npm packages were published for it. Version `0.2.52` moves the macOS validation matrix to `macos-15` and keeps both Node.js 22 and 24.
 
+## Upgrading to 0.4.0
+
+Version 0.4.0 uses ledger protocol 2, schema 3 (separating `work_artifacts` and `work_experiment_plans` into dedicated tables) and ships:
+
+- **SandboxRuntime v2 & two-tier intervention**: `grounds.oci/v1` and `grounds.host/v1` environments, Microsandbox hardware microVM runtime (macOS Apple Silicon verified; Linux KVM verification pending) with explicit Docker fallback and no silent downgrade, audited `container-shell` / `stop-and-steer` interventions, and native CLI PTY attach (`grounds work shell`).
+- **Universal evaluation & built-in Pi Judge**: dual-source suites (including YAML/JSON import), `final-message` capture, two-tier built-in Pi Judge (`text-no-tools` and `container-readonly`) for `measure` evaluations, and cross-batch `experiment compare`.
+- **Local Web Workbench (`grounds ui`)**: loopback-only, session-token authenticated React/Vite/Tailwind UI bundled into `dist/ui/` with live SSE logs, Git diff viewer, Compare Lab, browser xterm.js PTY shell, light/dark themes, and ZH/EN switching.
+
+Existing 0.3.0 (protocol 2, schema 2) ledgers can upgrade in place with `grounds db upgrade`. Keep any 0.2.x ledger and initialize a fresh database for the new CLI. Known pending items in 0.4.0: Linux KVM real-hardware Microsandbox verification, daily `gate` integration with built-in Pi Judge, automatic continuation job launch on `work steer`, and legacy `devcontainer` retirement.
+
 ## Upgrading to 0.3.0
 
 The CLI and bundled plugin use the unified task, work and grading commands. Development sessions can contribute frozen deliveries to evaluation suites and managed experiments. The package includes native binaries for macOS and glibc Linux on x64 and arm64.
@@ -90,12 +100,12 @@ After the CLI trusted publisher is configured, set the GitHub Actions repository
 The workflow has one CLI npm publishing job. If publication fails, rerun **failed jobs only** after resolving the cause. Successful npm versions are immutable; rerunning an already successful publication will fail rather than overwrite it. A GitHub Release can exist while an npm publication is incomplete. Confirm the CLI npm version is present before announcing npm availability:
 
 ```sh
-npm view @maybell/grounds@0.3.0 version --registry=https://registry.npmjs.org/
-npm install -g @maybell/grounds@0.3.0 --registry=https://registry.npmjs.org/
+npm view @maybell/grounds@0.4.0 version --registry=https://registry.npmjs.org/
+npm install -g @maybell/grounds@0.4.0 --registry=https://registry.npmjs.org/
 grounds --help
 ```
 
-Replace `0.3.0` with the version being verified. Installation requires Node.js 22.13 or later; the assembled CLI includes Node-API binaries for macOS and glibc Linux on x64 and arm64. Source builds use node-gyp. Test npm installation in a fresh prefix or environment so a source checkout's dependencies cannot hide missing package contents.
+Replace `0.4.0` with the version being verified. Installation requires Node.js 22.13 or later; the assembled CLI includes Node-API binaries for macOS and glibc Linux on x64 and arm64. Source builds use node-gyp. Test npm installation in a fresh prefix or environment so a source checkout's dependencies cannot hide missing package contents.
 
 The validation workflow installs the staged tarball with only Node, npm and Git on PATH. It records repository setup time and the elapsed time from installation through an accepted work. Its four native jobs exercise Linux and macOS on x64 and arm64. The assembled package is verified again before the release workflow can publish it.
 
