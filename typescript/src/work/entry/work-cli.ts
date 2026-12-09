@@ -1,6 +1,7 @@
 import { commandList, type JudgeIsolationMode, type PiSourcePolicy, type TraceInclusion } from "../application/rule-definitions.js";
 import type { QuickRunWorkflow } from "../driver/quick-run.js";
 import type { SandboxV2TaskRunner } from "../driver/sandbox-v2-task-runner.js";
+import { runCliContainerShell, type CliTerminalIO } from "./cli-shell.js";
 import { loadSuiteImportFile } from "./suite-import.js";
 // The `task`, `work` and `grade` command groups. Each action maps to one use
 // case; results are plain objects the outer envelope wraps. The operation id of
@@ -16,7 +17,7 @@ export const WORK_GROUPS = ["task", "work", "grade", "suite", "experiment"] as c
 export const WORK_WRITE_ACTIONS = new Set([
   "experiment:define", "experiment:launch", "experiment:resume", "experiment:cancel", "experiment:regrade",
   "grade:start-managed","grade:define-agent","grade:define-pi-judge","grade:run-pi-judge","grade:measure", "grade:resume-test","grade:resume-evaluator", "grade:define-test", "grade:define-rule", "suite:publish", "suite:import", "suite:measure",
-  "work:resume-managed", "work:define-agent", "work:import-trace", "work:prepare-sandbox", "work:pause-sandbox", "work:release-sandbox", "work:build-environment", "work:define-environment", "work:define-oci-environment", "work:define-host-environment", "work:run-v2", "work:quick-run", "work:intervene", "work:end-intervention", "work:steer", "task:create", "task:revise",
+  "work:resume-managed", "work:define-agent", "work:import-trace", "work:prepare-sandbox", "work:pause-sandbox", "work:release-sandbox", "work:build-environment", "work:define-environment", "work:define-oci-environment", "work:define-host-environment", "work:run-v2", "work:quick-run", "work:intervene", "work:end-intervention", "work:steer", "work:shell", "task:create", "task:revise",
   "work:save-artifact", "work:submit-artifacts", "work:start", "work:start-run", "work:continue", "work:branch", "work:select", "work:close", "work:register", "work:transcript", "work:deliver", "work:repair", "work:stop", "work:cancel",
   "grade:request", "grade:register", "grade:stage", "grade:command", "grade:submit", "grade:stop", "grade:cancel",
 ]);
@@ -125,7 +126,7 @@ export function parseGrade(json: unknown): Grade {
   return { form: "criteria", items };
 }
 
-export interface WorkEntryDependencies { readonly app: WorkApplication & { readonly v2Driver?: SandboxV2TaskRunner; readonly quickRun?: QuickRunWorkflow }; readonly artifactFile:(path:string)=>Promise<{source:import("../application/artifacts.js").ArtifactSource;dispose():Promise<void>}>; readonly cwd: string; readonly readFile: (path: string) => string }
+export interface WorkEntryDependencies { readonly app: WorkApplication & { readonly v2Driver?: SandboxV2TaskRunner; readonly quickRun?: QuickRunWorkflow }; readonly artifactFile:(path:string)=>Promise<{source:import("../application/artifacts.js").ArtifactSource;dispose():Promise<void>}>; readonly cwd: string; readonly readFile: (path: string) => string; readonly terminal?: CliTerminalIO }
 
 export async function executeWorkCommand(args: ParsedArgs, deps: WorkEntryDependencies): Promise<unknown> {
   const [group, action] = [args.positionals[0] ?? "", args.positionals[1] ?? ""];
@@ -395,6 +396,20 @@ async function work(args: ParsedArgs, action: string, app: WorkApplication, deps
         instruction: need(args, "instruction"),
       }));
     }
+    case "shell": {
+      const cmd = many(args, "cmd");
+      const workdir = text(args, "workdir");
+      return unwrap(await runCliContainerShell({
+        app,
+        requestId: requestId(args),
+        runId: need(args, "run"),
+        actor: text(args, "actor") ?? "cli",
+        reason: text(args, "reason") ?? "Interactive shell via Grounds CLI",
+        ...(workdir ? { cwd: workdir } : {}),
+        ...(cmd.length > 0 ? { argv: cmd } : {}),
+        ...(deps.terminal ? { terminal: deps.terminal } : {}),
+      }));
+    }
     case "environment": return unwrap(await app.environments.show(need(args,"environment"), integer(args,"revision")));
     case "start-run": {
       const options=["task","mode","agent","agent-revision","repo","environment-revision","revision-id","refines","sandbox","retention","operation-id","cwd","json","config"];
@@ -622,7 +637,7 @@ export const workHelp = (): string => [
   "grounds work define-environment --name NAME --devcontainer FILE --image-digest SHA256 [--lockfile FILE] [--environment ID --expected-seq N] | work environment --environment ID --revision N",
   "grounds work define-oci-environment --name NAME --image REF [--image-digest SHA256 --cpus N --memory-mib N --workdir PATH --network default|disabled|allowlist --allow-host HOST... --secret-slots FILE] | work define-host-environment --name NAME [--workdir PATH --inherit-env VAR...] | work runtime-select --environment ID --revision N [--runtime auto|microsandbox|docker|host]",
   "grounds work run-v2 --run RUN [--runtime auto|microsandbox|docker|host --timeout-ms N --workspace PATH] | work quick-run --title TEXT [--criterion TEXT... --kind working|coding --capture final-message|files --provider pi|claude-code|codex --model M --image REF|--host --runtime auto|microsandbox|docker|host]",
-  "grounds work interventions --run RUN | work intervene --run RUN --kind container-shell|stop-and-steer|agent-takeover [--actor cli|web-ui --reason TEXT] | work end-intervention --run RUN --intervention ID | work steer --run RUN --instruction TEXT",
+  "grounds work interventions --run RUN | work intervene --run RUN --kind container-shell|stop-and-steer|agent-takeover [--actor cli|web-ui --reason TEXT] | work end-intervention --run RUN --intervention ID | work steer --run RUN --instruction TEXT | work shell --run RUN [--workdir PATH --cmd ARG... --actor cli --reason TEXT]",
   "grounds work sandbox-context --run RUN --session SESSION (resolve the host workspace and devcontainer exec argv prefix)",
   "grounds work host-capacity [--slots N] (shared local worker and evaluator Agent slots; default 20)",
   "grounds work build-environment --name NAME --repo PATH --commit FULL_OID [--devcontainer REPO_RELATIVE_PATH] [--environment ID --expected-seq N]",

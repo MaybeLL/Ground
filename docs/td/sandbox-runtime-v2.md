@@ -1,6 +1,6 @@
 # 0005 模块设计：SandboxRuntime v2 与容器自主/兜底介入架构
 
-- 状态：已接受（`M1-a`–`M1-d` 已在 macOS 落地并验证通过；`SandboxV2TaskRunner` 已在 ADR 0007 接管 `grounds.oci/v1` 与 `grounds.host/v1` 主执行路径。未完项：Linux KVM 实机复测、CLI 交互式 PTY 入口 `grounds work shell`、`steer` 自动拉起续跑作业，以及旧 `grounds.devcontainer/v1` 从 legacy `DevcontainerRuntime` 的完全迁移）
+- 状态：已接受（`M1-a`–`M1-d` 与 CLI 交互式 PTY 入口 `grounds work shell` 已在 macOS 落地并验证通过；`SandboxV2TaskRunner` 已在 ADR 0007 接管 `grounds.oci/v1` 与 `grounds.host/v1` 主执行路径。未完项：Linux KVM 实机复测、`steer` 自动拉起续跑作业，以及旧 `grounds.devcontainer/v1` 从 legacy `DevcontainerRuntime` 的完全迁移）
 - 日期：2026-12-06
 - 范围：细化 [决策 0005：统一沙箱运行时与防静默降级](../decisions/0005-sandbox-runtime-v2-and-no-silent-downgrade.md) 与 [决策 0006：容器可控介入与评测禁介入](../decisions/0006-controllable-intervention-and-eval-isolation.md) 的工程架构，定义 `grounds.oci/v1` 环境格式、`SandboxRuntimeV2` 深端口契约、两级兜底介入与账本留痕机制、双驱动路由策略与渐进迁移路径。
 - 关联文档：[项目愿景第二版](../vision.md)、[软件设计原则](../software-design.md)、[运行时选型调研](../research/agent-container-runtime-selection.md)、[决策 0005](../decisions/0005-sandbox-runtime-v2-and-no-silent-downgrade.md)、[决策 0006](../decisions/0006-controllable-intervention-and-eval-isolation.md)、[现有沙箱端口](../../typescript/src/work/ports/sandbox-runtime.ts)、[现有沙箱聚合](../../typescript/src/work/domain/sandbox.ts)、[现有执行聚合](../../typescript/src/work/domain/agent-execution.ts)。
