@@ -6,6 +6,14 @@ Public npm packages `@maybell/grounds` and `@maybell/grounds-tui` are available 
 
 The `v0.2.51` tag is retained for traceability. Its release workflow was canceled with macOS 14 jobs queued during GitHub's [announced retirement and brownout period](https://github.blog/changelog/2026-10-01-github-actions-macos-14-runner-image-retirement/); no release assets or npm packages were published for it. Version `0.2.52` moves the macOS validation matrix to `macos-15` and keeps both Node.js 22 and 24.
 
+## Upgrading to 0.4.1
+
+Version 0.4.1 keeps ledger protocol 2, schema 3 (fully compatible with `0.4.0` ledgers) and delivers CLI and workbench usability polish:
+
+- Human-readable `--help` output and validation error details in non-JSON mode, command-scoped `grounds ui --help --port` documentation, and clean `stderr` under `--json`.
+- New `grounds work list`, `grounds work output`, `grounds grade record` (single idempotent command enforcing the full 5-stage blind/freeze/reconcile/handoff/submit protocol), `--data-home DIR` workspace isolation, and `answerPreview` on `grounds work quick-run`.
+- Concrete `--scale` JSON and `grounds.suite-import/v1` YAML examples in validation errors and help, synced `grounds` agent skill for v0.4 capabilities, and normalized double-slash paths in `grounds ui`.
+
 ## Upgrading to 0.4.0
 
 Version 0.4.0 uses ledger protocol 2, schema 3 (separating `work_artifacts` and `work_experiment_plans` into dedicated tables) and ships:
@@ -100,12 +108,12 @@ After the CLI trusted publisher is configured, set the GitHub Actions repository
 The workflow has one CLI npm publishing job. If publication fails, rerun **failed jobs only** after resolving the cause. Successful npm versions are immutable; rerunning an already successful publication will fail rather than overwrite it. A GitHub Release can exist while an npm publication is incomplete. Confirm the CLI npm version is present before announcing npm availability:
 
 ```sh
-npm view @maybell/grounds@0.4.0 version --registry=https://registry.npmjs.org/
-npm install -g @maybell/grounds@0.4.0 --registry=https://registry.npmjs.org/
+npm view @maybell/grounds@0.4.1 version --registry=https://registry.npmjs.org/
+npm install -g @maybell/grounds@0.4.1 --registry=https://registry.npmjs.org/
 grounds --help
 ```
 
-Replace `0.4.0` with the version being verified. Installation requires Node.js 22.13 or later; the assembled CLI includes Node-API binaries for macOS and glibc Linux on x64 and arm64. Source builds use node-gyp. Test npm installation in a fresh prefix or environment so a source checkout's dependencies cannot hide missing package contents.
+Replace `0.4.1` with the version being verified. Installation requires Node.js 22.13 or later; the assembled CLI includes Node-API binaries for macOS and glibc Linux on x64 and arm64. Source builds use node-gyp. Test npm installation in a fresh prefix or environment so a source checkout's dependencies cannot hide missing package contents.
 
 The validation workflow installs the staged tarball with only Node, npm and Git on PATH. It records repository setup time and the elapsed time from installation through an accepted work. Its four native jobs exercise Linux and macOS on x64 and arm64. The assembled package is verified again before the release workflow can publish it.
 
