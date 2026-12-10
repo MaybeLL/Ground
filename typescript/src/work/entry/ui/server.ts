@@ -128,7 +128,8 @@ export async function startWorkbenchServer(options: WorkbenchServerOptions): Pro
       return;
     }
 
-    const url = new URL(req.url ?? "/", `http://127.0.0.1:${boundPort}`);
+    const normalizedUrl = (req.url ?? "/").replace(/^\/+/, "/");
+    const url = new URL(normalizedUrl, `http://127.0.0.1:${boundPort}`);
 
     // One-time browser bootstrap: `GET /?token=<token>` sets HttpOnly SameSite=Strict cookie
     // and immediately redirects to `/` so the token never stays in the URL bar or Referer.

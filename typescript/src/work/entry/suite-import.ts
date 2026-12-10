@@ -237,7 +237,10 @@ function buildSuiteImportInput(
 
   if (!isObject(doc)) throw validation("file", "suite import document must be an object");
   if (doc.format !== "grounds.suite-import/v1") {
-    throw validation("format", "expected format: grounds.suite-import/v1");
+    throw validation(
+      "format",
+      'expected format: grounds.suite-import/v1 (minimal YAML: format: grounds.suite-import/v1, name: my-suite, cases: [{ key: c1, title: "...", prompt: "..." }])',
+    );
   }
   const name = params.nameOverride ?? (typeof doc.name === "string" ? doc.name : "");
   if (!name.trim()) throw validation("name", "suite name is required");

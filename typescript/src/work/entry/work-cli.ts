@@ -7,6 +7,7 @@ import { loadSuiteImportFile } from "./suite-import.js";
 // case; results are plain objects the outer envelope wraps. The operation id of
 // a call is the request identity, so repeating a call with the same
 // `--operation-id` is safe.
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { DomainError, validation } from "../../errors.js";
 import type { ParsedArgs } from "../../cli.js";
@@ -19,7 +20,7 @@ export const WORK_WRITE_ACTIONS = new Set([
   "grade:start-managed","grade:define-agent","grade:define-pi-judge","grade:run-pi-judge","grade:measure", "grade:resume-test","grade:resume-evaluator", "grade:define-test", "grade:define-rule", "suite:publish", "suite:import", "suite:measure",
   "work:resume-managed", "work:define-agent", "work:import-trace", "work:prepare-sandbox", "work:pause-sandbox", "work:release-sandbox", "work:build-environment", "work:define-environment", "work:define-oci-environment", "work:define-host-environment", "work:run-v2", "work:quick-run", "work:intervene", "work:end-intervention", "work:steer", "work:shell", "task:create", "task:revise",
   "work:save-artifact", "work:submit-artifacts", "work:start", "work:start-run", "work:continue", "work:branch", "work:select", "work:close", "work:register", "work:transcript", "work:deliver", "work:repair", "work:stop", "work:cancel",
-  "grade:request", "grade:register", "grade:stage", "grade:command", "grade:submit", "grade:stop", "grade:cancel",
+  "grade:request", "grade:register", "grade:stage", "grade:command", "grade:submit", "grade:record", "grade:stop", "grade:cancel",
 ]);
 
 const CODES: Record<string, ConstructorParameters<typeof DomainError>[0]> = {
@@ -427,6 +428,28 @@ async function work(args: ParsedArgs, action: string, app: WorkApplication, deps
     case "branch": return unwrap(await app.exec.addBranch({ ...sandboxChoice(), requestId: requestId(args), workId: need(args, "work"), refines: need(args, "refines"), workerMode: mode(args), ...selection(), ...(raw(args,"environment-revision") !== undefined ? { environmentRevisionId: need(args,"environment-revision") } : {}), ...(text(args, "revision-id") ? { taskRevisionId: text(args, "revision-id")! } : {}) }));
     case "select": return unwrap(await app.exec.selectHead({ requestId: requestId(args), workId: need(args, "work"), runId: need(args, "run"), ...(text(args, "expected-head") ? { expectedHead: text(args, "expected-head")! } : {}) }));
     case "close": return unwrap(await app.exec.closeWork({ requestId: requestId(args), workId: need(args, "work") }));
+    case "list": {
+      const status = text(args, "status");
+      if (status !== undefined && status !== "active" && status !== "closing" && status !== "closed") {
+        throw validation("status", "must be active, closing or closed");
+      }
+      const taskId = text(args, "task");
+      const limit = raw(args, "limit") !== undefined ? integer(args, "limit") : 100;
+      const all = unwrap(await app.workbench.listWorks(limit));
+      const works = all.filter(item =>
+        (status === undefined || item.work.status === status) &&
+        (taskId === undefined || item.work.taskDefinitionId === taskId),
+      );
+      return { works };
+    }
+    case "output": {
+      const artifactId = text(args, "artifact");
+      const filePath = text(args, "path");
+      return unwrap(await app.artifacts.readText(need(args, "run"), {
+        ...(artifactId ? { artifactId } : {}),
+        ...(filePath ? { path: filePath } : {}),
+      }));
+    }
     case "show": {
       const view = unwrap(await app.exec.getWork(need(args, "work")));
       const head = view.runs.find(run => run.id === view.work.head);
@@ -594,6 +617,33 @@ async function grade(args: ParsedArgs, action: string, app: WorkApplication, dep
       try { json = JSON.parse(deps.readFile(need(args, "grade-file"))); } catch (error) { if (error instanceof DomainError) throw error; throw validation("grade-file", "must be a readable JSON file"); }
       return unwrap(await app.grading.submitGrade({ requestId: requestId(args), gradingId: grading(), sessionId: need(args, "session"), grade: parseGrade(json) }));
     }
+    case "record": {
+      const op = requestId(args);
+      const runId = need(args, "run");
+      const agentId = need(args, "agent");
+      let json: unknown;
+      try { json = JSON.parse(deps.readFile(need(args, "grade-file"))); } catch (error) { if (error instanceof DomainError) throw error; throw validation("grade-file", "must be a readable JSON file"); }
+      const parsedGrade = parseGrade(json);
+      const explicitDigest = text(args, "blind-digest");
+      const blindFile = text(args, "blind-file");
+      if (!explicitDigest && !blindFile) throw validation("blind-digest", "provide --blind-digest sha256:... or --blind-file FILE");
+      if (explicitDigest && blindFile) throw validation("blind-digest", "provide either --blind-digest or --blind-file, not both");
+      const blindDigest = explicitDigest ?? `sha256:${createHash("sha256").update(deps.readFile(blindFile!)).digest("hex")}`;
+      const materials = many(args, "material").map(entry => {
+        const at = entry.indexOf("=");
+        if (at <= 0 || at === entry.length - 1) throw validation("material", "is id=digest");
+        return { id: entry.slice(0, at), digest: entry.slice(at + 1) };
+      });
+      const req = unwrap(await app.grading.requestGate({ requestId: `${op}-req`, taskRunId: runId, materials }));
+      const reg = unwrap(await app.grading.registerExternalEvaluator({ requestId: `${op}-reg`, gradingId: req.gradingId, agent: { id: agentId } }));
+      unwrap(await app.grading.recordStage({ requestId: `${op}-blind`, gradingId: req.gradingId, sessionId: reg.sessionId, stage: "blind" }));
+      unwrap(await app.grading.recordStage({ requestId: `${op}-freeze`, gradingId: req.gradingId, sessionId: reg.sessionId, stage: "freeze", blindDigest }));
+      unwrap(await app.grading.recordStage({ requestId: `${op}-reconcile`, gradingId: req.gradingId, sessionId: reg.sessionId, stage: "reconcile" }));
+      unwrap(await app.grading.recordStage({ requestId: `${op}-handoff`, gradingId: req.gradingId, sessionId: reg.sessionId, stage: "handoff" }));
+      unwrap(await app.grading.recordStage({ requestId: `${op}-stage-submit`, gradingId: req.gradingId, sessionId: reg.sessionId, stage: "submit" }));
+      const submitted = unwrap(await app.grading.submitGrade({ requestId: `${op}-submit`, gradingId: req.gradingId, sessionId: reg.sessionId, grade: parsedGrade }));
+      return { ...submitted, sessionId: reg.sessionId, blindDigest };
+    }
     case "stop": return unwrap(await app.grading.declareEvaluatorStop({ requestId: requestId(args), gradingId: grading(), ...(text(args, "session") ? { sessionId: text(args, "session")! } : {}) }));
     case "cancel": return unwrap(await app.grading.cancel({ requestId: requestId(args), gradingId: grading() }));
     case "show": {
@@ -621,12 +671,13 @@ export const workHelp = (): string => [
   "grounds grade test-status|resume-test --grading ID | grade test-output --grading ID --step N --stream stdout|stderr --chunk N",
   "grounds grade define-agent --name NAME --agent ID --agent-revision REV --environment ID --environment-revision REV --rubric TEXT --scale FILE",
   "grounds grade define-pi-judge --name NAME --rubric TEXT --scale FILE [--isolation auto|container-readonly|text-no-tools --include-trace none|events|raw --pi-source auto|bundled|image|override --provider P --model M --environment ID --environment-revision REV] | grade run-pi-judge --grading ID [--runtime auto|microsandbox|docker --timeout-ms N]",
+  '  --scale FILE JSON: {"form":"category","categories":["Pass","Partial","Fail"]} | {"form":"numeric","min":0,"max":10} | {"form":"criteria"}',
   "grounds grade start-managed --grading ID --agent ID --agent-revision REV --environment ID --environment-revision REV [--repo PATH]",
   "grounds grade evaluator-status|resume-evaluator --grading ID | grade evaluator-evidence --grading ID --stream raw|events|output|stderr|blind-raw|blind-events|blind-output|blind-stderr --chunk N",
   "grounds grade define-test --name NAME --commands FILE --environment ID --environment-revision REV --pass LABEL --fail LABEL",
   "grounds grade define-rule --name NAME --rule equal-file-bytes|file-exists --pass LABEL --fail LABEL [--grader ID --expected-seq N]",
   "grounds suite publish --name NAME --cases-file FILE [--suite ID --expected-seq N] [--repo PATH]",
-  "grounds suite import <FILE> [--name NAME --suite ID --expected-seq N]",
+  "grounds suite import <FILE> [--name NAME --suite ID --expected-seq N]   (YAML/JSON with format: grounds.suite-import/v1, name, defaults?, cases:[{key,title,prompt,...}])",
   "grounds suite show --suite ID --revision N | suite list | suite measure --suite ID --revision N --case KEY [--binding KEY] --run RUN --delivery ID [--repo PATH]",
   "grounds task create [--kind coding|working] [--capture final-message|files] [--materials FILE] [--required-output KEY... --optional-output KEY...] --title TEXT --criterion TEXT... [--context TEXT] [--environment ID] [--repo-remote URL --baseline REF]",
   "grounds task revise --task ID --expected-seq N --title TEXT --criterion [ID: ]TEXT... | task show --task ID [--revision N] | task list",
@@ -643,7 +694,8 @@ export const workHelp = (): string => [
   "grounds work build-environment --name NAME --repo PATH --commit FULL_OID [--devcontainer REPO_RELATIVE_PATH] [--environment ID --expected-seq N]",
   "grounds work start-run --task ID --mode external|none|managed [--revision-id REV --environment-revision REV --refines RUN --retention release|keep --sandbox fresh|inherit]; managed requires --agent ID [--agent-revision REV --repo PATH]",
   "grounds work start --task ID --mode external|none [--environment-revision ID] | work continue --work ID --expected-head RUN --mode M [--sandbox inherit|fresh] | work branch --work ID --refines RUN --mode M [--sandbox fresh|inherit]",
-  "grounds work select --work ID --run RUN [--expected-head RUN] | work close --work ID | work show --work ID [--repo PATH] | work run --run RUN [--repo PATH]",
+  "grounds work select --work ID --run RUN [--expected-head RUN] | work close --work ID | work list [--status active|closing|closed --task ID --limit N] | work show --work ID [--repo PATH] | work run --run RUN [--repo PATH]",
+  "grounds work output --run RUN [--artifact ID --path PATH]   (read an archived artifact file as UTF-8 text)",
   "grounds work save-artifact --run RUN [--session S] --slot KEY --file ARCHIVED_PATH=LOCAL_FILE... | work submit-artifacts --run RUN [--session S] --artifact ID...",
   "grounds work artifact --run RUN --artifact ID | work artifact-file --run RUN --artifact ID --path PATH --chunk N",
   "grounds work register --run RUN --agent NAME   (prints the session to present when delivering)",
@@ -655,7 +707,8 @@ export const workHelp = (): string => [
   "grounds grade request --run RUN [--material ID=DIGEST...] | grade register --grading ID --agent NAME | grade stage --grading ID --session S --stage blind|freeze|reconcile|handoff|submit [--blind-digest D]",
   "grounds grade command --grading ID --session S --stage STAGE --entry NAME --argv-digest D --state succeeded|failed|unknown [--exit-code N]",
   "grounds grade submit --grading ID --session S --grade-file FILE   ({\"criteria\":[{criterion_id,independent,reconciliation,final,rationale,evidence}]})",
+  "grounds grade record --run RUN --agent NAME (--blind-digest D | --blind-file FILE) --grade-file FILE [--material ID=DIGEST...]   (runs request -> register -> 5-stage blind/freeze/reconcile/handoff/submit -> submit atomically per operation-id)",
   `  independent and final: ${verdicts.join(" | ")}; reconciliation: ${relations.join(" | ")}; evidence: list of strings`,
   "grounds grade stop|cancel --grading ID | grade show --grading ID | grade list --run RUN",
-  "Every write prints an operation_id; repeat the call with --operation-id to retry it safely.",
+  "Every write prints an operation_id; repeat the call with --operation-id to retry it safely. Use --data-home DIR (or GROUNDS_DATA_HOME) to isolate worktrees and runtime cache.",
 ].join("\n");

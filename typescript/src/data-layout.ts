@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
@@ -5,9 +6,17 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve,sep } from "node:path";
 import { validation } from "./errors.js";
 
+const dataRootScope = new AsyncLocalStorage<string>();
+
+/** Scope Grounds worktrees/runtime/cache under an explicit directory without mutating process.env. */
+export function withDataRoot<T>(root: string, action: () => T): T {
+  if (!root.trim()) throw validation("data-home", "must not be empty");
+  return dataRootScope.run(resolve(root), action);
+}
+
 /** One user data root on both macOS and Linux. Resolution does not create files. */
 export function dataRoot(override?: string, cwd = process.cwd()): string {
-  const selected = override ?? process.env.GROUNDS_DATA_HOME;
+  const selected = override ?? dataRootScope.getStore() ?? process.env.GROUNDS_DATA_HOME;
   if (selected !== undefined) {
     if (!selected.trim()) throw validation("data-root", "must not be empty");
     return resolve(cwd, selected);

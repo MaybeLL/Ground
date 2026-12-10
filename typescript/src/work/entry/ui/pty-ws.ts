@@ -69,7 +69,8 @@ export function attachPtyWebSocketHandler(server: Server, deps: PtyWsDeps): { cl
       return;
     }
 
-    const url = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
+    const normalizedUrl = (req.url ?? "/").replace(/^\/+/, "/");
+    const url = new URL(normalizedUrl, `http://127.0.0.1:${port}`);
     const runId = matchShellPath(url.pathname);
     if (!runId) {
       rejectUpgrade(socket, 404, "Not Found", "not-found", `unknown WebSocket endpoint: ${url.pathname}`);

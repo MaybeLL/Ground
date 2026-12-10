@@ -111,6 +111,6 @@ export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedT
   });
   const workbench = new WorkbenchQueries({ ctx: context, router: runtimeRouter, ledgerId });
   const tasks = new TaskDefinitions(shared);
-  const quickRun = new QuickRunWorkflow({ environments, agents, tasks, exec, v2Driver });
+  const quickRun = new QuickRunWorkflow({ environments, agents, tasks, exec, v2Driver, artifacts });
   return { evaluators,artifacts,experiments,members,experimentResults:new ExperimentResults(context),experimentComparison:new ExperimentComparison(context),tests,testDriver,workers,driver,v2Driver,quickRun,agents, traces:new ProviderTraces(context,new ProviderTraceCapture()), lifecycle, sandboxes, environments, runtimeRouter, intervention, piJudge, workbench, rules, suites, repairs, tasks, exec, grading: new Grading(shared), delivery };
 }
