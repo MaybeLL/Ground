@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { writeConfig, configPath, defaultSQLitePath, loadConfig, networkPassword, validateConfig, type Config, type DatabaseConfig } from "./config.js";
+import { withDataRoot } from "./data-layout.js";
 import { asDomainError, DomainError, schemaDetails, validation } from "./errors.js";
 import { isUUIDv7, newUUIDv7 } from "./identity.js";
 import { SCHEMA_VERSION, SQLStore } from "./sql-store.js";
@@ -82,7 +83,7 @@ const commandOptionKeys: Record<string, Set<string>> = {
 // help surfaces these so a caller never has to read source to discover the
 // contract.  Attribution/storage/Git flags are shared across commands and
 // documented once here.
-const knownOptionKeys = new Set(["cwd", "json", "help", "version", ...Object.values(commandOptionKeys).flatMap(options => [...options])]);
+const knownOptionKeys = new Set(["cwd", "data-home", "json", "help", "version", ...Object.values(commandOptionKeys).flatMap(options => [...options])]);
 const optionDocs: Record<string, string> = {
   instance: "Explicit credential-free HTTPS GitLab instance (default selected binding or repository host); credentials are resolved for the current user and this instance",
   "baseline-policy": "warn or require_override for unconfirmed baselines",
@@ -90,6 +91,7 @@ const optionDocs: Record<string, string> = {
   "config": "Path to the Grounds config file",
   "confirm-initialize": "Explicitly confirm initializing an empty MySQL/PostgreSQL database",
   "cwd": "Working directory for Git operations",
+  "data-home": "Override local data root for worktrees, runtime state, and cache (default ~/.grounds or $GROUNDS_DATA_HOME)",
   "database": "MySQL/PostgreSQL database name",
   "driver": "Storage driver: sqlite, mysql or postgres",
   "help": "Show help for the command (or global help)",
@@ -151,7 +153,7 @@ const validateCommandArguments = (args: ParsedArgs, group: string, action: strin
   const configured = commandOptionKeys[`${group}:${action}`] ?? commandOptionKeys[`${group}:`];
   if (configured) {
     // This process-local selector does not alter the persisted command contract.
-    const allowed = new Set(configured).add("cwd");
+    const allowed = new Set(configured).add("cwd").add("data-home");
     for (const key of Object.keys(args.values)) if (!allowed.has(key) && key !== "json") throw validation(`--${key}`, `is not valid for ${group}${action ? ` ${action}` : ""}`);
   }
   for (const [key, optionValue] of Object.entries(args.values)) {
@@ -193,6 +195,10 @@ const validateHelpArguments = (args: ParsedArgs): void => {
   }
 };
 
+const commandOptionDocs: Record<string, Record<string, string>> = {
+  "ui:": { port: "Loopback HTTP port for the local Web Workbench (default 4317; 0 for ephemeral)" },
+};
+
 // Render the per-command option list.  The set comes from commandOptionKeys
 // (the same allow-list the validator uses), so the help text can never show an
 // option the parser would reject, or hide one it accepts.
@@ -201,7 +207,8 @@ const commandHelp = (group: string, action: string): { command: string; descript
   const fallbackKey = `${group}:`;
   const docs = commandDocs[key] ?? commandDocs[fallbackKey] ?? "";
   const configured = commandOptionKeys[key] ?? commandOptionKeys[fallbackKey] ?? new Set<string>();
-  const options = [...new Set(configured).add("cwd")].sort().map((name) => ({ name, description: optionDocs[name] ?? "" }));
+  const overrides = commandOptionDocs[key] ?? commandOptionDocs[fallbackKey];
+  const options = [...new Set(configured).add("cwd")].sort().map((name) => ({ name, description: overrides?.[name] ?? optionDocs[name] ?? "" }));
   const command = `${group}${action ? ` ${action}` : ""}`;
   return { command, description: docs, actions: action ? [] : (actionSets[group] ?? []), options };
 };
@@ -415,6 +422,15 @@ const databaseResult = (command: "db.test" | "db.status" | "db.upgrade", metadat
 
 export const execute = async (argv: string[], io: CLIIO = {}): Promise<unknown> => {
   const args = parseArgs(argv); const group = args.positionals[0] ?? ""; const action = args.positionals[1] ?? ""; const cwd = value(args, "cwd", io.cwd ?? process.cwd());
+  if (hasOption(args, "data-home")) {
+    const dataHome = value(args, "data-home");
+    if (!dataHome.trim()) throw validation("data-home", "must not be empty");
+    return withDataRoot(resolve(cwd, dataHome), () => executeWithParsed(args, group, action, cwd, io));
+  }
+  return executeWithParsed(args, group, action, cwd, io);
+};
+
+const executeWithParsed = async (args: ParsedArgs, group: string, action: string, cwd: string, io: CLIIO): Promise<unknown> => {
   if (group === "env") return executeEnvironmentCommand(args, cwd);
 
   if ((WORK_GROUPS as readonly string[]).includes(group)) {
@@ -598,6 +614,16 @@ export const execute = async (argv: string[], io: CLIIO = {}): Promise<unknown> 
 
 const human = (valueToPrint: unknown): string => {
   if (typeof valueToPrint === "string") return valueToPrint;
+  if (
+    valueToPrint &&
+    typeof valueToPrint === "object" &&
+    "result_type" in valueToPrint &&
+    "usage" in valueToPrint &&
+    valueToPrint.result_type === "patchledger.result.help/v1" &&
+    typeof valueToPrint.usage === "string"
+  ) {
+    return valueToPrint.usage;
+  }
   return JSON.stringify(valueToPrint, null, 2);
 };
 /** Offline contract or quality report, told apart by its format string, with what handoff and digest commands need from either. */
@@ -617,7 +643,7 @@ export const runCLI = async (argv: string[], io: CLIIO = {}): Promise<number> =>
   // envelope must itself remain schema-valid when that validation fails.
   const suppliedIsValid = !operationOptionPresent || (Boolean(supplied) && isUUIDv7(supplied));
   const op = needsOperationID ? (operationOptionPresent ? (suppliedIsValid ? supplied : "") : newUUIDv7()) : "";
-  if (needsOperationID && !operationOptionPresent) stderr(io, `operation_id: ${op}`);
+  if (needsOperationID && !operationOptionPresent && !jsonMode) stderr(io, `operation_id: ${op}`);
   const effectiveArgv = needsOperationID && !operationOptionPresent ? [...argv, "--operation-id", op] : argv;
   try {
     // Validate a caller-supplied operation ID before any command preparation
@@ -652,7 +678,10 @@ export const runCLI = async (argv: string[], io: CLIIO = {}): Promise<number> =>
     if (jsonMode) stdout(io, JSON.stringify(envelope));
     else {
       if (op) stderr(io, `operation_id: ${op}`);
-      stderr(io, `${domain.code}: ${domain.message}`);
+      const field = typeof domain.details?.field === "string" ? domain.details.field : undefined;
+      const reason = typeof domain.details?.reason === "string" ? domain.details.reason : undefined;
+      const detail = field && reason ? ` (${field}: ${reason})` : reason ? ` (${reason})` : "";
+      stderr(io, `${domain.code}: ${domain.message}${detail}`);
     }
     return exitCode(domain);
   }

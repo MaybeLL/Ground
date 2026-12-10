@@ -158,6 +158,67 @@ export class Artifacts {
     });
   }
 
+  /** Read an archived artifact file directly as UTF-8 text (bounded by maxBytes). */
+  async readText(runId: string, opts?: { artifactId?: string; path?: string; maxBytes?: number }) {
+    if (!isId(runId)) return fail("invalid", "runId is missing or malformed");
+    if (opts?.artifactId !== undefined && !isId(opts.artifactId)) return fail("invalid", "artifactId is malformed");
+    const maxBytes = opts?.maxBytes ?? 256 * 1024;
+    return this.ctx.units.run("read", async r => {
+      let target: SavedArtifact | undefined;
+      if (opts?.artifactId) {
+        const saved = await readArtifact(r, opts.artifactId);
+        if (saved?.runId === runId) target = saved;
+      } else {
+        const listed = await r.artifacts.listByTaskRun(runId);
+        const preferred = listed.find(a => a.slot === "answer") ?? listed[listed.length - 1];
+        if (preferred) {
+          target = {
+            id: preferred.id,
+            runId: preferred.runId,
+            slot: preferred.slot,
+            receipt: preferred.receipt,
+            ...(preferred.sessionId ? { sessionId: preferred.sessionId } : {}),
+            ...(preferred.executionId ? { executionId: preferred.executionId } : {}),
+            files: preferred.files.map(f => ({ path: f.path, content: f.content })),
+          };
+        }
+      }
+      if (!target) return fail("not-found", `no archived artifact found for run ${runId}`);
+      const file = opts?.path
+        ? target.files.find(f => f.path === opts.path)
+        : target.files[0];
+      if (!file) {
+        const available = target.files.map(f => f.path).join(", ");
+        return fail("not-found", opts?.path ? `artifact file "${opts.path}" not found (available: ${available || "none"})` : "artifact contains no files");
+      }
+      const chunks: Uint8Array[] = [];
+      let collected = 0;
+      for (let i = 0; i < file.content.chunkCount && collected < maxBytes; i++) {
+        const chunk = await r.blobs.chunk(file.content.digest, i);
+        if (!chunk) return fail("unavailable", "archived artifact chunk is missing");
+        const remaining = maxBytes - collected;
+        chunks.push(chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk);
+        collected += Math.min(chunk.byteLength, remaining);
+      }
+      const merged = new Uint8Array(collected);
+      let offset = 0;
+      for (const c of chunks) {
+        merged.set(c, offset);
+        offset += c.byteLength;
+      }
+      const text = new TextDecoder("utf-8", { fatal: false }).decode(merged);
+      return succeed({
+        runId,
+        artifactId: target.id,
+        slot: target.slot,
+        path: file.path,
+        byteLength: file.content.byteLength,
+        truncated: file.content.byteLength > maxBytes,
+        text,
+      });
+    });
+  }
+
   async check(items:readonly DeliveryItem[]) {
     return this.ctx.units.run("read",async r=>{
       for (const item of items) {

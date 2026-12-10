@@ -15,7 +15,7 @@ Define a task and its acceptance criteria, then start a work. The worker deliver
 Install the Grounds CLI and bundled plugin from npm.
 
 ```sh
-npm install -g @maybell/grounds@0.4.0
+npm install -g @maybell/grounds@0.4.1
 grounds --help
 ```
 

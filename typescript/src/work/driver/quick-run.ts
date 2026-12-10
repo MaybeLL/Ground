@@ -5,6 +5,7 @@
 import type { RuntimePolicy, TaskKind } from "../domain/index.js";
 import type { ProviderName } from "../ports/index.js";
 import type { AgentDefinitions } from "../application/agent-definitions.js";
+import type { Artifacts } from "../application/artifacts.js";
 import type { EnvironmentDefinitions } from "../application/environment-definitions.js";
 import { succeed, type Outcome } from "../application/outcome.js";
 import type { TaskDefinitions } from "../application/task-definitions.js";
@@ -17,6 +18,7 @@ export interface QuickRunDeps {
   readonly tasks: TaskDefinitions;
   readonly exec: TaskExecution;
   readonly v2Driver: SandboxV2TaskRunner;
+  readonly artifacts?: Artifacts;
 }
 
 export interface QuickRunInput {
@@ -49,6 +51,9 @@ export interface QuickRunResult extends SandboxV2RunResult {
   readonly taskId: string;
   readonly environmentId: string;
   readonly agentId: string;
+  readonly artifactId?: string;
+  readonly answerPath?: string;
+  readonly answerPreview?: string;
 }
 
 export class QuickRunWorkflow {
@@ -133,12 +138,27 @@ export class QuickRunWorkflow {
     });
     if (!ran.ok) return ran;
 
+    let previewFields: { artifactId?: string; answerPath?: string; answerPreview?: string } = {};
+    if (ran.value.status === "delivered" && this.deps.artifacts) {
+      const read = await this.deps.artifacts.readText(ran.value.runId, { maxBytes: 4096 });
+      if (read.ok) {
+        const trimmed = read.value.text.trim();
+        const preview = trimmed.length > 500 ? `${trimmed.slice(0, 500)}…` : trimmed;
+        previewFields = {
+          artifactId: read.value.artifactId,
+          answerPath: read.value.path,
+          answerPreview: preview,
+        };
+      }
+    }
+
     return succeed({
       workId: started.value.workId,
       taskId: taskRes.value.taskId,
       environmentId: envId,
       agentId,
       ...ran.value,
+      ...previewFields,
     });
   }
 }

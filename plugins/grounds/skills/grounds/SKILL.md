@@ -14,12 +14,14 @@ description: 使用 Grounds 的 task/work/grade 闭环定义验收标准、开�
 ```bash
 grounds task list --json
 grounds task show --task "$TASK_ID" --json
+grounds work list --json
 grounds work show --work "$WORK_ID" --json
 grounds work run --run "$RUN_ID" --json
+grounds work output --run "$RUN_ID" --json
 grounds grade list --run "$RUN_ID" --json
 ```
 
-根据用户给出的目标和真实回执选择工作，不自行选最新运行。已知 run 的契约通过返回的 `run.taskRevision.definitionId` 和 `seq` 查询，不能用任务最新版本替代。没有 Work 列表或自然语言搜索接口时，不编造命令。只读询问以当前事实和建议收尾。
+根据用户给出的目标和真实回执选择工作，不自行选最新运行。已知 run 的契约通过返回的 `run.taskRevision.definitionId` 和 `seq` 查询，不能用任务最新版本替代。没有自然语言搜索接口时，不编造命令。只读询问以当前事实和建议收尾。
 
 ## 按目标加载一个流程
 
@@ -41,8 +43,43 @@ grounds grade list --run "$RUN_ID" --json
 - 精化使用新 TaskRun、新 worktree，起点为前一轮冻结交付；不把旧外部工作者的目录移交给新工作者。
 - `work close` 不等于通过；`accepted` 不等于已合并或已发布。推送交付归档标签是 `work deliver` 的外部副作用，开始前明确授权；合并、部署、清理需要各自授权。
 
-旧 `eval` 命令、评测与知识改进 skill 已退役，不再发布或读取旧评测资产。评测集可通过 `grounds suite import <yaml|json>` 直接导入或通过 `suite publish` 从历史交付派生，命令参数以 `grounds work help --json` 为准。
+## 本地工作台、v2 沙箱与快捷命令
+
+- **本地 Web 工作台**：运行 `grounds ui`（仅监听 `127.0.0.1`，带随机 Session Token 防 CSRF），可查看 Overview、Evaluations、Compare Lab、代码 Diff 与容器实时日志/PTY 终端。
+- **单命令快跑**：`grounds work quick-run --title "..." [--host | --image REF] [--provider pi|claude-code|codex --capture final-message|files]` 一次性建任务、运行并归档产物；返回值含 `artifactId` 与 `answerPreview`，完整正文可用 `grounds work output --run "$RUN_ID"` 读取。
+- **容器环境与原生交互壳**：
+  - 定义运行环境：`grounds work define-oci-environment` / `grounds work define-host-environment`，用 `grounds work runtime-select --environment ID --revision N [--runtime auto|microsandbox|docker|host]` 检查路由（`auto` 优先 Microsandbox 微虚拟机，严禁静默降级到 `host`）。
+  - 仅在日常开发 Run 需排查容器时，可用 `grounds work shell --run "$RUN_ID" [--workdir PATH --cmd /bin/sh]` 进入原生 CLI 交互终端（自动记 `container-shell` 介入留痕，退出即无损 detach，评测批次硬拒绝）。
+
+## 评测集导入、内置 Pi Judge 与对照实验
+
+旧 `eval` 命令、评测与知识改进 skill 已退役，不再发布或读取旧评测资产。评测集可通过 `grounds suite import <yaml|json>` 直接导入或通过 `suite publish` 从历史交付派生，命令参数以 `grounds work --help` 为准。
+
+最小 YAML 导入清单示例（`format: grounds.suite-import/v1`）：
+
+```yaml
+format: grounds.suite-import/v1
+name: my-qa-suite
+defaults:
+  kind: working
+  capture: final-message
+  environment: <ENV_ID>
+  grader:
+    type: builtin-pi-judge
+    isolation: text-no-tools
+    rubric: Check accuracy and completeness.
+    scale:
+      form: category
+      categories: [Pass, Partial, Fail]
+cases:
+  - key: case-1
+    title: Sample question
+    prompt: "Explain the design tradeoff."
+    referenceAnswer: "Key expected points..."
+```
+
+单独发布内置 Pi Judge 时使用 `grounds grade define-pi-judge --name NAME --rubric TEXT --scale FILE [--isolation auto|container-readonly|text-no-tools]`，其中 `--scale FILE` 支持 `{"form":"category","categories":[...]}`、`{"form":"numeric","min":0,"max":10}` 或 `{"form":"criteria"}`。
 
 For a command-based suite measurement, publish a test grader with `grade define-test`, its exact evaluator environment revision, an ordered JSON list of argument arrays, and two result labels. Bind the returned grader revision to the case and include any private `hiddenTestPaths`. In the evaluator container these paths are available read-only under `/grounds-grader`. Use `suite measure` to admit the grading, then `grade test-status --grading ID` for progress and `grade show --grading ID` for the result.
 
-For a controlled comparison, define one experiment per exact agent revision against the same suite revision. Launch batches with the same repeat count. Inspect `experiment results --batch ID` for coverage and category or numeric results, and `experiment member --batch ID --member KEY` for adopted records and run evidence. A supplementary grading uses `experiment regrade` with the member and binding keys. Resume and cancel by batch ID.
+For a controlled comparison, define one experiment per exact agent revision against the same suite revision. Launch batches with the same repeat count. Inspect `experiment results --batch ID` for coverage and category or numeric results, `experiment compare --batch B1 --batch B2` for cross-batch comparison, and `experiment member --batch ID --member KEY` for adopted records and run evidence. A supplementary grading uses `experiment regrade` with the member and binding keys. Resume and cancel by batch ID.

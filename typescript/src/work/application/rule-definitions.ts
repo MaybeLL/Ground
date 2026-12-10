@@ -131,7 +131,7 @@ export class RuleDefinitions {
   publishAgent(input:DefinitionInput & {agentId:string;agentRevisionId:string;environmentId:string;environmentRevisionId:string;rubric:string;scale:JsonValue}) {
     return once(this.ctx,{requestId:input.requestId,kind:"publish-agent-grader",subject:{type:"grader",id:input.graderId ?? input.requestId},input},async r=>{
       const scale=parseScale(input.scale);
-      if (!scale.ok || scale.value.form==="criteria") return fail("invalid","select a numeric range or a category scale");
+      if (!scale.ok || scale.value.form==="criteria") return fail("invalid",'select a numeric range or a category scale (e.g. {"form":"category","categories":["Pass","Fail"]} or {"form":"numeric","min":0,"max":10})');
       if (!isText(input.rubric,16384)) return fail("invalid","an evaluator rubric is required");
       const agent=await r.definitions.getRevision(input.agentId,input.agentRevisionId);
       const environment=await r.definitions.getRevision(input.environmentId,input.environmentRevisionId);
@@ -154,7 +154,7 @@ export class RuleDefinitions {
   }) {
     return once(this.ctx, { requestId: input.requestId, kind: "publish-pi-judge-grader", subject: { type: "grader", id: input.graderId ?? input.requestId }, input }, async r => {
       const scale = parseScale(input.scale);
-      if (!scale.ok) return fail("invalid", "select a valid category, numeric or criteria scale");
+      if (!scale.ok) return fail("invalid",'select a valid category, numeric or criteria scale (e.g. {"form":"category","categories":["Pass","Partial","Fail"]}, {"form":"numeric","min":0,"max":10}, or {"form":"criteria"})');
       if (!isText(input.rubric, 16384)) return fail("invalid", "a judge rubric is required");
       const isolation: JudgeIsolationMode = input.isolation ?? "auto";
       if (isolation !== "auto" && isolation !== "container-readonly" && isolation !== "text-no-tools") {

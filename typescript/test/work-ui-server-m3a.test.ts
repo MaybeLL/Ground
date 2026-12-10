@@ -127,6 +127,12 @@ test("grounds ui server enforces ADR 0011 loopback security: token cookie exchan
     assert.equal(parsed.data.ledger.schema_version, 3);
     assert.equal(parsed.data.integrity.valid, true);
     assert.ok(parsed.data.runtimes.length >= 3);
+
+    // 7. Double-slash paths normalize cleanly instead of throwing 500 Invalid URL
+    const doubleSlashRoot = await rawHttp({ port: srv.port, path: "//", headers: { Cookie: cookiePair } });
+    assert.equal(doubleSlashRoot.status, 200);
+    const doubleSlashHealth = await rawHttp({ port: srv.port, path: "///api/health", headers: { Cookie: cookiePair } });
+    assert.equal(doubleSlashHealth.status, 200);
   } finally {
     await srv.close();
     await fixture.close();
