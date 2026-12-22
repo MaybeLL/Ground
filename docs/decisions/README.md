@@ -12,7 +12,7 @@ Short, binding design constraints (**one constraint per file, ≤ 1000 chars**).
 | [0004](0004-independent-grading-and-honest-outcomes.md) | 独立上下文验收/评分；故障/未知/不通过严分；`includeTrace` 默认 `"none"` | 验收与评分 | Active (implemented) |
 | [0005](0005-sandbox-runtime-v2-and-no-silent-downgrade.md) | Microsandbox 首选 / Docker 兜底 / 显式 `host`；`auto` 不静默降级；密钥永不落库 | 沙箱与环境 | Active (macOS implemented; Linux KVM pending) |
 | [0006](0006-controllable-intervention-and-eval-isolation.md) | 容器托管与外部会话并列；两级介入必留痕；评测与评价者严禁写入介入 | 执行与介入 | Active (implemented: CLI + Web PTY shell) |
-| [0007](0007-builtin-pi-judge-boundary.md) | 内置轻量 Pi Agent 仅限独立验收与评分，严禁演变成通用 Coding Agent | 内置 Judge 边界 | Active (`measure` implemented; `gate` pending) |
+| [0007](0007-builtin-pi-judge-boundary.md) | 内置轻量 Pi Agent 仅限独立验收与评分，严禁演变成通用 Coding Agent | 内置 Judge 边界 | Active (`measure` & daily `gate` implemented) |
 | [0008](0008-dual-source-suites-and-honest-comparison.md) | 双源评测集；冻结环境解析表与成员；跨批次对照诚实披露覆盖分母与隔离差异 | 评测集与对照 | Active (implemented) |
 | [0009](0009-crash-reconciliation-and-idempotent-admission.md) | 幂等受理；取消确认停止；崩溃只核对不自动重跑模型；外部会话不移交 Sandbox | 调度与恢复 | Active (implemented) |
 | [0010](0010-no-legacy-migration-and-standalone-env-grant.md) | 不留旧表迁移代码；独立 `env` 凭据/共享服务必须核验本机显式仓库授权 | 退役与独立 `env` | Active (`env` pending independent review) |
