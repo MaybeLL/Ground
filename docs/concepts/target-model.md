@@ -3,7 +3,7 @@
 - 版本：R3，日期 2026-12-07。
 - 状态：**已确认，主体已实现**。
   - R1/R2 演进脉络（2026-11-02）：基于 D129–D149 形成代码任务目标模型，已在 v0.3.0 交付主体骨架（见 [v0.3 实现方案](../td/v0.3-code-task-implementation-plan.md)）。
-  - R3 增量修订（2026-12-04–2026-12-07）：整合愿景第二版与 [SandboxRuntime v2 方案](../td/sandbox-runtime-v2.md)、[通用评测与 Pi Judge 方案](../td/universal-eval-and-pi-judge.md)、[主干切流与 Schema 3 方案](../td/runtime-cutover-and-schema3.md)，大部分核心能力已落地并通过验证；待实现与待复测项见第 9、11 节。
+  - R3 增量修订（2026-12-04–2026-12-18）：整合愿景第二版与 [SandboxRuntime v2 方案](../td/sandbox-runtime-v2.md)、[通用评测与 Pi Judge 方案](../td/universal-eval-and-pi-judge.md)、[主干切流与 Schema 3 方案](../td/runtime-cutover-and-schema3.md)及[日常 Gate Pi Judge 方案](../td/daily-gate-pi-judge.md)，大部分核心能力已落地并通过验证；待实现与待复测项见第 9、11 节。
 - 前提：本文以 [项目愿景与核心原则](../vision.md)（第二版，2026-12-07）为前提；单点硬约束见 [设计约束索引](../decisions/README.md)，当前代码结构与存储细节见 [架构文档](../architecture.md)。
 - 用途：一份可单独阅读的当前统一领域与应用模型；具体单点约束以 [docs/decisions/](../decisions/README.md) 为准，详细接口与实施切片见 [docs/td/](../td/README.md)。
 
@@ -151,7 +151,7 @@ flowchart TB
 | **Sandbox** | 归属者；Workspace 及其来源（自建或借用）；运行资源（依据的 `EnvironmentRevision`、`backend`、`isolation`、`hostId`、`runtimeId`、资源身份、阶段、回退说明 `fallbackFrom`）；挂载；当前占用租约；执行容器的暂停事实；保留意图；生命周期操作预留（移交 / 释放 / 暂停 / 恢复，带操作身份）；移交记录 | 同一时刻至多一个占用租约，桥接只接受当前 fencing token。同一时刻至多一个生命周期操作预留：任何会做外部 I/O 的生命周期操作，都必须先以 CAS 登记预留，再执行 I/O，最后核对并完成；崩溃后沿原预留核对，不重新竞争。存在占用、或停止状态未知时，不得卸载、暂停、移交或释放。只回收自建资源。准备失败时保留已就绪的 Workspace。只能移交给 refine 当前归属者的 TaskRun，且需满足：原归属者已终结、没有占用、保留意图为“保留待细化”。每次移交只有一个接收方。真实密钥值永不落盘至 Sandbox 或环境记录 |
 | **Workspace** | 独立工作区实例（`coding` 为多仓库只读基线 + 目标仓库可写 worktree；`working` 为非 Git 输出目录与可选只读材料） | 隔离归属，宿主机路径在进入 microVM 挂载前做规范路径解析，防止符号链接穿越；借用目录只交还、不删除 |
 | **Candidate / SavedArtifact** | `Candidate`：Git 提交身份、树摘要、归档标签回执、来源执行；`SavedArtifact`（Schema 3 独立表）：身份、槽位与捕获模式（`final-message` / `files`）、文件清单与 SHA-256 摘要（字节存于 `BlobStore`）、来源执行 | 提交后不可变；内容寻址保存重试返回同一个引用（D47）；`SavedArtifact` 不依赖 Git 仓库或远端标签 |
-| **GradingRecord** | 用途（`gate` / `measure`）；来源；目标集合；`GraderRevision`；实际材料的确切身份（含启用 `includeTrace` 时的 worker 轨迹摘要）；评价者：托管 `AgentExecution`（含内置 Pi Judge）、外部执行登记，或命令步骤（测试型，内部实体，0..n）；评价者 Sandbox；评分状态（进行中 / 已完成 / 评分器故障 / 已取消）；取消意图；`Grade`；`JudgeMetadata` 与 `ExecutionMetrics`；`gate` 用途另有完整绑定（第 5.3 节） | 命令步骤状态：启动意图 → 运行中 → 停止请求 → 停止未知 / 已停止有结果 / 已停止结果未知；只有确认已停止才归还占用租约。终态按“先提交者生效”唯一确定（第 4.6 节）：未登记取消意图时，命令确认已停止却没有可信退出结果，整条评分记为评分器故障，不自动重跑；所有命令步骤都已停止并取得结果后，评分才能完成。登记取消意图后，不再启动评价者执行或命令步骤，主状态只能走向已取消，退出结果未知仅作为诊断保留；之后到达的 Grade 只记为历史。Grade 必须符合 `GraderRevision` 声明的形式与标尺。评分器故障与合法的“无法判定”分开记录。完成后不可修改，重评只能新增记录。`gate` 记录必须覆盖全部预期条目 |
+| **GradingRecord** | 用途（`gate` / `measure`）；来源；目标集合；`GraderRevision`；实际材料的确切身份（含启用 `includeTrace` 时的 worker 轨迹摘要）；评价者：托管 `AgentExecution`（含内置 Pi Judge）、外部执行登记，或命令步骤（测试型，内部实体，0..n）；评价者 Sandbox；评分状态（进行中 / 已完成 / 评分器故障 / 已取消）；取消意图；`Grade`；`JudgeMetadata` 与 `ExecutionMetrics`；`gate` 用途另有完整 `GateBinding`（含确定性检查绑定与结果，见第 5.3 节） | 命令步骤状态：启动意图 → 运行中 → 停止请求 → 停止未知 / 已停止有结果 / 已停止结果未知；只有确认已停止才归还占用租约。终态按“先提交者生效”唯一确定（第 4.6 节）：未登记取消意图时，命令确认已停止却没有可信退出结果，整条评分记为评分器故障，不自动重跑；所有命令步骤都已停止并取得结果后，评分才能完成。登记取消意图后，不再启动评价者执行或命令步骤，主状态只能走向已取消，退出结果未知仅作为诊断保留；之后到达的 Grade 只记为历史。Grade 必须符合 `GraderRevision` 声明的形式与标尺。评分器故障与合法的“无法判定”分开记录。完成后不可修改，重评只能新增记录。`gate` 记录必须覆盖全部预期条目；当 `TaskContent` 声明了 `verificationCommands` 时，`GateBinding` 须成对绑定 `checksDigest` 与 `expectedChecks`（同在同缺），提交结果须 1:1 覆盖并满足 `status === "passed" ⇔ exitCode === 0` |
 | **ExperimentPlan** | 不可变的实验定义与创建请求：固定的 `SuiteSnapshot`、被测 `AgentRevision`、并发配置、为每个评测项冻结的环境解析表（Schema 3 独立表） | 创建后不可变；历史来源案例须在创建前确认归档可复现；该计划下所有批次均以 `specified` 方式使用冻结的环境解析表 |
 | **ExperimentRun** | 依据的 `ExperimentPlan`；计划成员（评测项键 × 重复序号，以及由成员键派生的 TaskRun 请求身份）；重复次数；任务并发数；取消意图 | 成员在批次发起时一次性登记，键唯一，记录不可变。“评分未开展”及其原因（TaskRun 失败、批次取消、尚未调度）由成员 TaskRun 状态、取消意图和评分记录的缺失推导，不另写事实。恢复时不新增成员。登记取消意图后，不再为任何成员发起 TaskRun 或评分。所有成员严禁人工写入介入 |
 | **版本化定义** | 定义身份与不可变修订 | 发布后不可修改；引用必须指向确切的修订 |
@@ -360,17 +360,19 @@ flowchart TB
 ### 5.3 验收 gate、验收结论与工作结论
 
 - **由谁发起**：gate 由调用方针对一个已交付的 TaskRun 显式发起；TaskRun 本身不自动触发验收。
-- **绑定**：一条 gate 记录绑定以下内容，并且必须覆盖全部预期条目，否则不能被采用：
+- **绑定（`GateBinding`）**：一条 gate 记录绑定以下内容，并且必须覆盖全部预期条目，否则不能被采用：
   - `TaskRevision`；
   - 验收条目全集的摘要；
   - Manifest 摘要；
   - `GraderRevision`；
-  - `GraderRevision` 声明的全部目标与材料的确切身份（包括 Manifest 之外的已归档轨迹描述符）。
+  - `GraderRevision` 声明的全部目标与材料的确切身份（包括 Manifest 之外的已归档轨迹描述符）；
+  - 当 `TaskContent.verificationCommands` 非空时（顺序 `argv`、相对 `workdir`、单命令 `timeoutMs`，最多 32 条），`GateBinding` 须成对绑定 `checksDigest` 与 `expectedChecks`（强制**同在同缺**不变量），且确定性检查结果经 `validateCheckResults` 校验 1:1 覆盖并满足 `status === "passed" ⇔ exitCode === 0`，同时封堵外部 Gate 会话绕过。
 - **补验（D111）**：清单和契约都没变时，也写一条新的完整记录。这次没有重新核验的条目，可引用旧记录中已满足的条目结论，但只能引用绑定完全相同的旧记录。
-- **验收结论**：查询某个已交付 TaskRun 的验收结论时，在 Manifest 摘要和验收条目摘要都与它一致的完整 gate 记录中，按稳定的请求顺序取**最近一条**，不论评分器版本。该记录全部条目最终满足即为 `accepted`，有任何条目未满足或无法判定即为 `rejected`，还没有完整记录则为 `pending`。更早的、结论相反的记录保留为历史，在查询中显示为 `disputed`。
+- **验收结论（`acceptanceOf`）**：查询某个已交付 TaskRun 的验收结论时，在 Manifest 摘要、验收条目摘要与确定性检查摘要（若有）都与它一致的完整 gate 记录中，按稳定的请求顺序取**最近一条**，不论评分器版本。该记录须同时满足全部预期确定性验证命令通过（领域层硬门禁，LLM 逐条裁决不可推翻）且全部验收条目最终满足即为 `accepted`；任一确定性命令未通过，或有任何条目未满足/无法判定即为 `rejected`（命令超时或检查容器故障记为 `grader_fault`，不与普通失败混淆）；还没有完整记录则为 `pending`。更早的、结论相反的记录保留为历史，在查询中显示为 `disputed`。
 - **单一性**：同一 TaskRun、同一组绑定上，同时只允许一个未终结的 gate 请求（请求账本防重）。宿主重启后的重新驱动沿用原请求身份。
 - **评分器版本**：调用方未指定时，使用内置独立验收评分器（`builtin.independent-verification`）。评分器版本或材料不同即构成不同绑定，补验时旧结论不可复用；但采用时只看请求顺序。
 - **工作结论**：由 Work 当前工作头的状态推导（第 3.3 节）；仅当工作头已交付时，取其验收结论。工作头只能由“继续”或“手动选择”显式移动，绝不按创建时间或验收结果自动推断。CLI 同时展示整棵树和各节点的验收结论，并标出工作头。
+- **结构化交付证明导出（`grounds work proof`）**：基于冻结 Manifest（`Candidate` / `SavedArtifact`）、最新完整 `gate` 记录（含确定性检查结果、逐条裁决与 `JudgeMetadata`）及归档完整性复查结果，经纯只读服务聚合与白名单脱敏（绝不泄露宿主机绝对路径、`workspace.ref`、`hostId`、`file://` 或原始 receipt；`ArchiveObservation.status === null` 如实映射为 `"unknown"`；`working` 产物经 `verifiedArtifact` 复核）导出 Markdown / JSON 交付证明，供 CLI 管道复制进 PR 或在 `grounds ui` 详情页一键预览复制。
 
 ### 5.4 独立验收协议与内置轻量 Pi Agent Judge
 
@@ -381,7 +383,7 @@ Agent 型评分器覆盖两条互补路径：
    - **两档隔离**：
      - `text-no-tools`：面向纯文本/问答/文档类 `working` 任务，以 `--no-tools` 在零文件系统、零 Shell、零 MCP 权限下依据冻结输入与 Rubric 输出严格结构化裁决；
      - `container-readonly`：面向 `coding` 或带文件材料的任务，在独立评价者容器内以只读方式挂载交付物与参考材料，仅启用只读检查工具（`--tools read,grep,find,ls`），支持三层 `pi` 供给策略（`override` / `image` / `bundled` 只读挂载纯 JS bundle 至 `node:22-alpine`）。
-   - **元信息与状态**：每次评分记录 `JudgeMetadata`（`judgeProvider`、`judgeModel`、`rubricDigest`、`judgeIsolation`、`piSource`、`piVersion`、`traceIncluded`、`metrics`）。当前评测闭环（`purpose: "measure"`）已实现并验证；接入日常开发 `purpose: "gate"` 验收留待后续切片。
+   - **元信息与状态**：每次评分记录 `JudgeMetadata`（`judgeProvider`、`judgeModel`、`rubricDigest`、`judgeIsolation`、`piSource`、`piVersion`、`traceIncluded`、`metrics`）。评测闭环（`purpose: "measure"`）与日常开发独立验收（`purpose: "gate"`，内置 `builtin.pi-judge-gate.r1`，按 5 阶段盲验与条件式二阶段对照运行，并配套独立一次性无密钥默认断网检查容器的确定性验证硬门禁与只读 PR 交付证明导出，见[日常 Gate Pi Judge 方案](../td/daily-gate-pi-judge.md)）均已实现。
 
 ### 5.5 轨迹可见性（`includeTrace`）与跨批次对照（`ExperimentComparison`）
 
@@ -608,11 +610,10 @@ D79 的准确含义：实验不接受用户临时覆盖环境，但创建 `Exper
   - `coding` 与 `working`（`final-message` / `files`）双任务类型与完整 `Work` / `TaskRun` / `GradingRecord` / `ExperimentPlan` / `ExperimentRun` / `SavedArtifact` 模型；
   - `SandboxRuntimeV2`（Microsandbox macOS microVM、Docker v2、显式 `HostRuntimeAdapter`）+ `RuntimeRouter` + `SandboxV2TaskRunner` + `QuickRunWorkflow` + `ContainerIntervention` 留痕；
   - `claude-code`、`codex`、`pi` 三 Provider 轨迹与 `ExecutionMetrics` 采集；
-  - 双源评测集（`suite import` + `suite publish`）、内置 Pi Agent Judge（`text-no-tools` 与 `container-readonly` 三层 `pi` 供给，用于 `measure`）、`includeTrace` 开关与 `ExperimentComparison`；
+  - 双源评测集（`suite import` + `suite publish`）、内置 Pi Agent Judge（`text-no-tools` 与 `container-readonly` 三层 `pi` 供给，同时支持 `measure` 与日常 `gate` 独立验收，并含 Slice 3 确定性验证命令硬门禁与 Slice 4 `grounds work proof` 只读 PR 交付证明导出，见[日常 Gate Pi Judge 方案](../td/daily-gate-pi-judge.md)）、`includeTrace` 开关与 `ExperimentComparison`；
   - Schema 3 独立表（SQLite / PostgreSQL / MySQL 共用 DDL，体验优先级以本地 SQLite 零配置为主）。
 - **待实现 / 待复测**：
   - 本地 Web 工作台（`grounds ui`）；
-  - 内置 Pi Agent Judge 接入日常开发 `purpose: "gate"` 独立验收；
   - Linux KVM 实机复测（Microsandbox）与 MySQL / PostgreSQL 实机复测；
   - CLI 交互式 PTY 入口（`grounds work shell`）、`steer` 自动拉起续跑作业，以及旧 `grounds.devcontainer/v1` 从 legacy 适配器退役；
   - `.grounds/defaults.json` 与 `grounds eval run` 高层便捷封装。
@@ -645,7 +646,6 @@ D79 的准确含义：实验不接受用户临时覆盖环境，但创建 `Exper
 以下事项不改变上述核心业务不变量，由对应模块的增量设计与实现细化：
 
 - 本地 Web 工作台（`grounds ui`）的信息架构、多容器并发看板、交互式终端桥接与验收裁决视图。
-- 内置 Pi Agent Judge 接入日常开发 `gate` 独立验收（含盲验冻结协议编排）。
 - CLI 交互式 PTY 入口（`grounds work shell`）与 `steer` 自动拉起续跑作业。
 - Linux KVM 上 Microsandbox 全套契约测试与 MySQL / PostgreSQL 实机回归验证。
 - 旧 `grounds.devcontainer/v1` 适配器从 legacy 分散端口向 `SandboxRuntimeV2` 收口或退役。

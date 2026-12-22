@@ -255,16 +255,18 @@ export class MicrosandboxAdapter implements SandboxRuntimeV2 {
           });
         return nb.policyFromBuilder(pb);
       });
+    } else if (spec.allowHostLoopback) {
+      builder = builder.network(nb => nb.policy(sdk.NetworkPolicy.fromProfiles(["public", "host"])));
     }
 
-    // Host TLS proxy secrets (real values never enter guest env).
+    // Host secret proxy (real values never enter guest env or filesystem).
     if (spec.secrets && spec.secrets.length > 0) {
       for (const secret of spec.secrets) {
         builder = builder.secret(s => {
           let sb = s
             .env(secret.slot.envVar)
             .value(secret.value)
-            .requireTlsIdentity(true)
+            .requireTlsIdentity(secret.requireTlsIdentity ?? true)
             .substituteInHeaders(true);
           for (const host of secret.slot.allowedHosts) {
             sb = sb.allow(host);

@@ -8,6 +8,8 @@ class Abandon extends Error { constructor(readonly outcome: Outcome<never>) { su
 export interface RequestContext {
   readonly units: WorkUnitOfWork;
   readonly hash: Hasher;
+  /** Optional raw-byte SHA-256 hex digest helper (avoids lossy UTF-8 decoding for binary blobs). */
+  readonly hashBytes?: (bytes: Uint8Array) => string;
   readonly now: () => Timestamp;
   readonly newId: () => Id;
 }

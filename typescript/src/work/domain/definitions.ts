@@ -51,16 +51,109 @@ export function createDefinition(command: { id: Id; kind: DefinitionKind; name: 
 
 export type TaskKind = "coding" | "working";
 export interface Criterion { readonly id: Id; readonly statement: string }
+export interface VerificationCommand {
+  readonly id: Id;
+  readonly argv: readonly string[];
+  readonly workdir?: string;
+  readonly timeoutMs?: number;
+}
 export type MaterialRepository = {name:string;repository:string;commit:string};
 export type OutputCaptureMode = "final-message" | "files";
 export type OutputSlot = { key: string; required: boolean; capture?: OutputCaptureMode };
 export const defaultWorkingOutputs = (): OutputSlot[] => [{ key: "result", required: true }];
 export const finalMessageOutputs = (key = "answer"): OutputSlot[] => [{ key, required: true, capture: "final-message" }];
-export interface TaskContent { readonly outputs?: readonly OutputSlot[]; readonly materialRepositories?:readonly MaterialRepository[]; readonly kind: TaskKind; readonly schemaVersion: number; readonly summary: string; readonly criteria: readonly Criterion[]; readonly environmentDefinitionId?: Id }
+export interface TaskContent {
+  readonly outputs?: readonly OutputSlot[];
+  readonly materialRepositories?: readonly MaterialRepository[];
+  readonly verificationCommands?: readonly VerificationCommand[];
+  readonly kind: TaskKind;
+  readonly schemaVersion: number;
+  readonly summary: string;
+  readonly criteria: readonly Criterion[];
+  readonly environmentDefinitionId?: Id;
+}
 
 /** What an acceptance verdict is a verdict about on the task side: the criteria and their wording, independent of their order. */
 export function criteriaDigest(task: Pick<TaskContent, "criteria">, hash: Hasher): Result<Digest> {
   return digestOf([...task.criteria].sort((a, b) => a.id.localeCompare(b.id)).map(c => ({ id: c.id, statement: c.statement })), hash);
+}
+
+/** Order-preserving digest of deterministic verification commands (undefined when the task declares none). */
+export function checksDigest(task: Pick<TaskContent, "verificationCommands">, hash: Hasher): Result<Digest | undefined> {
+  if (!task.verificationCommands?.length) return ok(undefined);
+  return digestOf(
+    task.verificationCommands.map(c => ({
+      id: c.id,
+      argv: [...c.argv],
+      ...(c.workdir !== undefined ? { workdir: c.workdir } : {}),
+      ...(c.timeoutMs !== undefined ? { timeoutMs: c.timeoutMs } : {}),
+    })),
+    hash,
+  );
+}
+
+const MAX_VERIFICATION_COMMANDS = 32;
+const MIN_CHECK_TIMEOUT_MS = 1_000;
+const MAX_CHECK_TIMEOUT_MS = 600_000;
+
+function isSafeRelativeWorkdir(value: string): boolean {
+  if (!value || value.length > 512) return false;
+  if (/[\x00-\x1f\\]/.test(value)) return false;
+  if (value.startsWith("/")) return false;
+  const parts = value.split("/");
+  return parts.every(part => part.length > 0 && part !== "." && part !== "..");
+}
+
+export function parseVerificationCommands(value: unknown): Result<VerificationCommand[] | undefined> {
+  if (value === undefined) return ok(undefined);
+  if (!Array.isArray(value)) return invalid("verificationCommands must be a list");
+  if (value.length === 0) return ok(undefined);
+  if (value.length > MAX_VERIFICATION_COMMANDS) {
+    return invalid(`verificationCommands supports at most ${MAX_VERIFICATION_COMMANDS} commands`);
+  }
+  const commands: VerificationCommand[] = [];
+  for (const entry of value) {
+    if (!isObject(entry) || !isId(entry.id)) {
+      return invalid("each verification command requires a valid id");
+    }
+    if (
+      !Array.isArray(entry.argv) ||
+      entry.argv.length === 0 ||
+      !isText(entry.argv[0], 4096) ||
+      !entry.argv.every((arg: unknown) => typeof arg === "string" && arg.length <= 16384 && !arg.includes("\0"))
+    ) {
+      return invalid(`verification command ${entry.id} requires a non-empty argv array of strings without null bytes`);
+    }
+    let workdir: string | undefined;
+    if (entry.workdir !== undefined) {
+      if (typeof entry.workdir !== "string" || !isSafeRelativeWorkdir(entry.workdir)) {
+        return invalid(`verification command ${entry.id} workdir must be a safe relative path`);
+      }
+      workdir = entry.workdir;
+    }
+    let timeoutMs: number | undefined;
+    if (entry.timeoutMs !== undefined) {
+      if (
+        typeof entry.timeoutMs !== "number" ||
+        !Number.isSafeInteger(entry.timeoutMs) ||
+        entry.timeoutMs < MIN_CHECK_TIMEOUT_MS ||
+        entry.timeoutMs > MAX_CHECK_TIMEOUT_MS
+      ) {
+        return invalid(
+          `verification command ${entry.id} timeoutMs must be an integer between ${MIN_CHECK_TIMEOUT_MS} and ${MAX_CHECK_TIMEOUT_MS}`,
+        );
+      }
+      timeoutMs = entry.timeoutMs;
+    }
+    commands.push({
+      id: entry.id,
+      argv: [...(entry.argv as string[])],
+      ...(workdir !== undefined ? { workdir } : {}),
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    });
+  }
+  if (!unique(commands, c => c.id)) return invalid("verification command ids must be unique");
+  return ok(commands);
 }
 
 export type Scale =
@@ -74,7 +167,7 @@ const isObject = (value: unknown): value is Record<string, unknown> => !!value &
 
 export function parseTaskContent(content: unknown): Result<TaskContent> {
   if (!isObject(content)) return invalid("task content must be an object");
-  const { kind, schemaVersion, summary, criteria, environmentDefinitionId, outputs, materialRepositories } = content;
+  const { kind, schemaVersion, summary, criteria, environmentDefinitionId, outputs, materialRepositories, verificationCommands } = content;
   if (kind !== "coding" && kind !== "working") return invalid("task kind must be coding or working");
   if (!Number.isSafeInteger(schemaVersion) || (schemaVersion as number) < 1) return invalid("schemaVersion must be a positive integer");
   if (!isText(summary, 1024)) return invalid("summary is required");
@@ -112,9 +205,20 @@ export function parseTaskContent(content: unknown): Result<TaskContent> {
       return invalid("final-message capture is supported only for a single output slot on a working task");
     }
   }
+  const parsedChecks = parseVerificationCommands(verificationCommands);
+  if (!parsedChecks.ok) return parsedChecks;
   if (kind === "working" && outputs !== undefined && !slots.length) return invalid("working tasks need an output slot");
   if (kind === "working" && outputs === undefined) slots.push(...defaultWorkingOutputs());
-  return ok({ kind, ...(materialRepositories === undefined ? {} : {materialRepositories:repos}), ...(slots.length || outputs !== undefined ? {outputs:slots} : {}), schemaVersion: schemaVersion as number, summary, criteria: parsed, ...(environmentDefinitionId !== undefined ? { environmentDefinitionId } : {}) });
+  return ok({
+    kind,
+    ...(materialRepositories === undefined ? {} : { materialRepositories: repos }),
+    ...(slots.length || outputs !== undefined ? { outputs: slots } : {}),
+    ...(parsedChecks.value ? { verificationCommands: parsedChecks.value } : {}),
+    schemaVersion: schemaVersion as number,
+    summary,
+    criteria: parsed,
+    ...(environmentDefinitionId !== undefined ? { environmentDefinitionId } : {}),
+  });
 }
 
 export function parseScale(value: unknown): Result<Scale> {

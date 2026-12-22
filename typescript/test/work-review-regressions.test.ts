@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -43,6 +43,7 @@ import {
   type SandboxLaunchSpec,
 } from "../src/work/ports/index.js";
 import { KeyedMutex } from "../src/work/adapters/keyed-mutex.js";
+import { GitTagArchive } from "../src/work/adapters/git/tag-archive.js";
 import { DockerRuntimeV2Adapter } from "../src/work/adapters/docker/runtime-v2.js";
 import { HostRuntimeAdapter, probeHostRuntime } from "../src/work/adapters/host/runtime.js";
 import { SqlWorkUnitOfWork } from "../src/work/adapters/index.js";
@@ -676,13 +677,19 @@ test("PiJudgeRunner: custom OCI image auto-selects 'image', coding candidate mou
 
   // 2. Coding candidate delivery checkout + TLS secretSlots injection in runContainerReadonly
   const repoDir = mkdtempSync(join(tmpdir(), "grounds-pj-coding-repo-"));
+  const remoteDir = mkdtempSync(join(tmpdir(), "grounds-pj-coding-remote-"));
   try {
     const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "t@example.com" };
+    execFileSync("git", ["init", "--bare", "-q", remoteDir], { env: gitEnv });
     execFileSync("git", ["init", "-q", repoDir], { env: gitEnv });
+    execFileSync("git", ["-C", repoDir, "remote", "add", "origin", remoteDir], { env: gitEnv });
     writeFileSync(join(repoDir, "hello.txt"), "frozen-candidate-v1\n");
     execFileSync("git", ["-C", repoDir, "add", "hello.txt"], { env: gitEnv });
     execFileSync("git", ["-C", repoDir, "commit", "-q", "-m", "v1"], { env: gitEnv });
     const commit1 = execFileSync("git", ["-C", repoDir, "rev-parse", "HEAD"], { encoding: "utf8", env: gitEnv }).trim();
+    const archive = new GitTagArchive();
+    const archived = await archive.archive({ repositoryPath: repoDir, remote: "origin", deliveryId: `d-reg-${commit1.slice(0, 12)}`, commit: commit1 });
+    assert.equal(archived.status, "confirmed");
     // Make a second commit that MUST NOT appear in the frozen candidate checkout
     writeFileSync(join(repoDir, "hello.txt"), "later-unreleased-v2\n");
     execFileSync("git", ["-C", repoDir, "add", "hello.txt"], { env: gitEnv });
@@ -690,6 +697,7 @@ test("PiJudgeRunner: custom OCI image auto-selects 'image', coding candidate mou
 
     let observedSpec: SandboxLaunchSpec | undefined;
     let checkedDeliveryContent: string | undefined;
+    let exposedDotGit = false;
     const memRuntime = new MemorySandboxRuntimeV2({ descriptor: { backend: "microsandbox" } });
     const origEnsureUp = memRuntime.ensureUp.bind(memRuntime);
     memRuntime.ensureUp = async (owner, spec) => {
@@ -697,6 +705,7 @@ test("PiJudgeRunner: custom OCI image auto-selects 'image', coding candidate mou
       const deliveryMount = spec.mounts.find(m => m.guestPath === "/grounds-delivery");
       assert.ok(deliveryMount && deliveryMount.mode === "ro");
       checkedDeliveryContent = readFileSync(join(deliveryMount.hostPath, "hello.txt"), "utf8");
+      exposedDotGit = existsSync(join(deliveryMount.hostPath, ".git"));
       return origEnsureUp(owner, spec);
     };
     const origStartJob = memRuntime.startJob.bind(memRuntime);
@@ -710,6 +719,7 @@ test("PiJudgeRunner: custom OCI image auto-selects 'image', coding candidate mou
     };
 
     const runner = new PiJudgeRunner({
+      archive,
       selectRuntime: async () => ({ backend: "microsandbox", isolation: "microvm", runtime: memRuntime }),
       containerPiCommand: ({ prompt }) => ["fake-pi", prompt],
       resolveSecret: envVar => (envVar === "JUDGE_API_KEY" ? "sk-secret-value-in-memory" : undefined),
@@ -726,17 +736,19 @@ test("PiJudgeRunner: custom OCI image auto-selects 'image', coding candidate mou
         secretSlots: [{ name: "judge", envVar: "JUDGE_API_KEY", allowedHosts: ["api.openai.com"] }],
       },
       deliveryFiles: [],
-      deliveryCandidate: { repositoryPath: repoDir, commit: commit1, receipt: `git:${commit1}` },
+      deliveryCandidate: { id: `d-reg-${commit1.slice(0, 12)}`, repositoryPath: repoDir, commit: commit1, receipt: archived.receipt },
       graderMaterials: [],
     });
 
     assert.equal(result.exitCode, 0);
     assert.equal(checkedDeliveryContent, "frozen-candidate-v1\n", "RO /grounds-delivery must hold exact frozen commit1, not HEAD v2");
+    assert.equal(exposedDotGit, false, "RO /grounds-delivery must not leak .git metadata or commit messages");
     assert.ok(observedSpec?.secrets?.length === 1);
     assert.equal(observedSpec!.secrets![0]!.slot.envVar, "JUDGE_API_KEY");
     assert.equal(observedSpec!.secrets![0]!.value, "sk-secret-value-in-memory");
   } finally {
     rmSync(repoDir, { recursive: true, force: true });
+    rmSync(remoteDir, { recursive: true, force: true });
   }
 });
 

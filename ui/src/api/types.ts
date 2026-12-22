@@ -33,12 +33,26 @@ export type Scale =
   | { readonly form: "category"; readonly categories: readonly string[] }
   | { readonly form: "criteria" };
 
+export type CriterionJudgment = "satisfied" | "unsatisfied" | "indeterminate";
+export type CriterionReconciliation = "corroborated" | "contradicted" | "not_determined";
+
+export interface CriterionVerdictView {
+  readonly criterionId?: string;
+  readonly id?: string;
+  readonly independent?: CriterionJudgment;
+  readonly reconciliation?: CriterionReconciliation;
+  readonly final: CriterionJudgment | string;
+  readonly rationale?: string;
+  readonly evidence?: readonly string[] | string;
+  readonly reusedFrom?: string;
+}
+
 export type Grade =
   | { readonly form: "numeric"; readonly value: number }
   | { readonly form: "category"; readonly category: string }
   | {
       readonly form: "criteria";
-      readonly items: readonly { readonly id: string; readonly final: string; readonly evidence?: string }[];
+      readonly items: readonly CriterionVerdictView[];
     }
   | { readonly form: "indeterminate"; readonly reason: string };
 
@@ -404,13 +418,18 @@ export interface ExperimentComparisonReport {
 }
 
 export interface JudgeMetadataView {
+  readonly judgeProvider?: string;
+  readonly judgeModel?: string;
+  readonly rubricDigest?: string;
   readonly judgeIsolation: string;
   readonly containerIsolation?: IsolationLevel;
+  readonly runtimeBackend?: RuntimeBackend;
   readonly piSource?: string;
   readonly piVersion?: string;
   readonly traceIncluded?: string;
   readonly rationale?: string;
   readonly evidence?: readonly string[];
+  readonly traceDigest?: string;
   readonly metrics?: {
     readonly wallDurationMs?: number;
     readonly inputTokens?: number;
@@ -421,14 +440,86 @@ export interface JudgeMetadataView {
   };
 }
 
+export interface VerificationCommandView {
+  readonly id: string;
+  readonly argv: readonly string[];
+  readonly workdir?: string;
+  readonly timeoutMs?: number;
+}
+
+export interface CommandOutputRefView {
+  readonly digest: string;
+  readonly byteLength: number;
+  readonly chunkCount: number;
+  readonly complete: boolean;
+  readonly observedBytes?: number;
+}
+
+export interface DeterministicCheckResultView {
+  readonly id: string;
+  readonly argv: readonly string[];
+  readonly workdir?: string;
+  readonly status: "passed" | "failed";
+  readonly exitCode: number;
+  readonly durationMs: number;
+  readonly stdout?: CommandOutputRefView;
+  readonly stderr?: CommandOutputRefView;
+  readonly runtimeBackend?: RuntimeBackend;
+  readonly containerIsolation?: IsolationLevel;
+}
+
 export interface GradingRecordView {
   readonly id: string;
+  readonly purpose?: "gate" | "measure";
+  readonly requestSeq?: number;
   readonly status: string;
+  readonly cancelIntent?: { readonly at: string };
+  readonly evaluator?: {
+    readonly kind: string;
+    readonly executionId?: string;
+    readonly sessionId?: string;
+    readonly agentId?: string;
+  };
   readonly grade?: Grade;
-  readonly fault?: { readonly kind?: string; readonly message: string };
+  readonly fault?: string | { readonly kind?: string; readonly message: string };
   readonly judgeMetadata?: JudgeMetadataView;
+  readonly checks?: readonly DeterministicCheckResultView[];
   readonly createdAt: string;
+  readonly terminalAt?: string;
   readonly completedAt?: string;
+}
+
+export type GateRuntimePolicy = "auto" | "microsandbox" | "docker";
+
+export interface LaunchPiJudgeGateRequest {
+  readonly requestId?: string;
+  readonly graderId?: string;
+  readonly graderRevisionId?: string;
+  readonly runtimePolicy?: GateRuntimePolicy;
+  readonly repositoryPath?: string;
+  readonly timeoutMs?: number;
+}
+
+export interface LaunchPiJudgeGateResponse {
+  readonly gradingId: string;
+  readonly taskRunId: string;
+  readonly requestSeq: number;
+  readonly status: "running";
+  readonly alreadyRunning: boolean;
+}
+
+export interface CancelGradingResponse {
+  readonly gradingId: string;
+  readonly status: string;
+  readonly outcome: string;
+}
+
+export interface ReconcileGradingResponse {
+  readonly gradingId: string;
+  readonly status: "not-started" | "active" | "reconciled" | "already-terminal";
+  readonly gradingStatus: string;
+  readonly orphanCleaned?: boolean;
+  readonly detail?: string;
 }
 
 export interface ArtifactRecordView {
@@ -473,6 +564,7 @@ export interface RunDetailView {
     readonly kind: "coding" | "working";
     readonly context?: string;
     readonly criteria: readonly { readonly id: string; readonly statement: string }[];
+    readonly verificationCommands?: readonly VerificationCommandView[];
   };
   readonly inExperiment: boolean;
   readonly autonomy: AutonomyLevel;
@@ -572,4 +664,115 @@ export interface ArtifactFileResponse {
   readonly digest: string;
   readonly byteLength: number;
   readonly text: string;
+}
+
+export interface CheckOutputResponse {
+  readonly gradingId: string;
+  readonly checkId: string;
+  readonly stream: "stdout" | "stderr";
+  readonly digest: string;
+  readonly byteLength: number;
+  readonly observedBytes: number;
+  readonly complete: boolean;
+  readonly truncated: boolean;
+  readonly text: string;
+}
+
+export interface DeliveryProofView {
+  readonly format: "grounds.delivery-proof/v1";
+  readonly generatedAt: string;
+  readonly task: {
+    readonly definitionId: string;
+    readonly revisionId: string;
+    readonly seq: number;
+    readonly kind: "coding" | "working";
+    readonly summary: string;
+    readonly criteria: readonly { readonly id: string; readonly statement: string }[];
+    readonly verificationCommands?: readonly VerificationCommandView[];
+  };
+  readonly run: {
+    readonly id: string;
+    readonly workId?: string;
+    readonly status: string;
+    readonly workerMode: string;
+    readonly createdAt: string;
+    readonly terminalAt?: string;
+    readonly manifestDigest?: string;
+    readonly frozenAt?: string;
+  };
+  readonly execution: {
+    readonly autonomy: AutonomyLevel;
+    readonly interventionCount: number;
+    readonly interventions: readonly {
+      readonly kind: string;
+      readonly actor: string;
+      readonly startedAt: string;
+      readonly endedAt?: string;
+      readonly reason?: string;
+    }[];
+    readonly backend?: RuntimeBackend;
+    readonly isolation?: IsolationLevel;
+    readonly wallDurationMs?: number;
+    readonly totalTokens?: number;
+    readonly usageCoverage?: string;
+  };
+  readonly delivery: {
+    readonly archiveIntegrity?: {
+      readonly status: "intact" | "ref-changed" | "unavailable" | "unknown";
+      readonly reason?: string;
+    };
+    readonly candidates: readonly {
+      readonly id: string;
+      readonly ref?: string;
+      readonly status: "intact" | "ref-changed" | "unavailable" | "unknown";
+      readonly tag: "unchanged" | "moved" | "missing" | "unknown";
+      readonly recordedCommit?: string;
+      readonly remoteCommit?: string;
+      readonly protection: { readonly level: "protected" | "unprotected" | "unknown" };
+      readonly reason?: string;
+    }[];
+    readonly artifacts: readonly {
+      readonly id: string;
+      readonly slot: string;
+      readonly verified: boolean;
+      readonly files: readonly { readonly path: string; readonly digest: string; readonly byteLength: number }[];
+    }[];
+  };
+  readonly acceptance: {
+    readonly conclusion: "accepted" | "rejected" | "pending";
+    readonly disputed: boolean;
+    readonly adoptedGradingId?: string;
+    readonly graderRevision?: RevisionRef;
+    readonly judgeMetadata?: JudgeMetadataView;
+    readonly checks?: readonly {
+      readonly id: string;
+      readonly argv: readonly string[];
+      readonly workdir?: string;
+      readonly status: "passed" | "failed";
+      readonly exitCode: number;
+      readonly durationMs: number;
+      readonly stdoutDigest?: string;
+      readonly stdoutBytes?: number;
+      readonly stdoutComplete?: boolean;
+      readonly stderrDigest?: string;
+      readonly stderrBytes?: number;
+      readonly stderrComplete?: boolean;
+    }[];
+    readonly criteria?: readonly {
+      readonly criterionId: string;
+      readonly statement: string;
+      readonly independent: CriterionJudgment;
+      readonly reconciliation: CriterionReconciliation;
+      readonly final: CriterionJudgment;
+      readonly rationale: string;
+      readonly evidence: readonly string[];
+    }[];
+  };
+  readonly warnings: readonly string[];
+}
+
+export interface DeliveryProofResponse {
+  readonly format?: "md" | "json";
+  readonly proof: DeliveryProofView;
+  readonly markdown: string;
 }

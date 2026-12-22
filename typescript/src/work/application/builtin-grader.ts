@@ -16,6 +16,25 @@ export async function ensureVerificationGrader(r: WorkRepositories, hash: Hasher
   return ensureBuiltin(r, hash, at, BUILTIN_VERIFICATION_GRADER, "Independent verification", BUILTIN_VERIFICATION_GRADER_CONTENT);
 }
 
+/**
+ * Default zero-config built-in Pi Agent Judge grader for daily independent acceptance gates.
+ * Strictly read-only (`isolation: "auto"` -> `text-no-tools` or `container-readonly`),
+ * hides worker trace by default (`includeTrace: "none"`), and evaluates criterion by criterion.
+ */
+export const BUILTIN_PI_JUDGE_GATE_GRADER = { definitionId: "builtin.pi-judge-gate", revisionId: "builtin.pi-judge-gate.r1" } as const;
+export const BUILTIN_PI_JUDGE_GATE_GRADER_CONTENT = {
+  strategy: "agent",
+  builtin: "pi-judge",
+  isolation: "auto",
+  includeTrace: "none",
+  scale: { form: "criteria" },
+  rubric: "Independently verify every acceptance criterion strictly from the frozen delivery and authorized materials. Mark satisfied only with concrete evidence; mark unsatisfied when contradicted or missing; mark indeterminate when evidence cannot establish the outcome.",
+} as const;
+
+export async function ensurePiJudgeGateGrader(r: WorkRepositories, hash: Hasher, at: Timestamp): Promise<Outcome<RevisionRef>> {
+  return ensureBuiltin(r, hash, at, BUILTIN_PI_JUDGE_GATE_GRADER, "Built-in Pi Judge gate", BUILTIN_PI_JUDGE_GATE_GRADER_CONTENT);
+}
+
 export const FILE_MATCH_GRADER = { definitionId: "builtin.file-match", revisionId: "builtin.file-match.r1" };
 export const FILE_MATCH_CONTENT = { strategy: "rule", scale: { form: "category", categories: ["match", "mismatch"] }, operation: "equal-file-bytes" } as const;
 

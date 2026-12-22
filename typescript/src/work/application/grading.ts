@@ -2,15 +2,16 @@
 // evaluator (a fresh session of the caller's own agent). Agent-managed and test
 // graders arrive with phase P4; measures with phase P3.
 import {
-  createGrading, criteriaDigest, declareExternalEvaluatorStop, digestOf, isId, materialsDigest, parseTaskContent, recordEvaluatorCommand, recordEvaluatorStage, registerExternalEvaluator,
-  requestGradingCancel, sameFrozenGate, submitGrade, type CommandObservation, type Digest, type GradingRecord, type Grade, type Hasher, type Id, type JsonValue, type ProtocolStage, type TargetRef, type TaskRun, type TraceBlob,
+  checksDigest, createGrading, criteriaDigest, declareExternalEvaluatorStop, digestOf, isId, materialsDigest, parseTaskContent, recordEvaluatorCommand, recordEvaluatorStage, refOf, registerExternalEvaluator,
+  requestGradingCancel, sameFrozenGate, submitGrade, type CommandObservation, type Digest, type GradingRecord, type Grade, type Hasher, type Id, type JsonValue, type ProtocolStage, type RevisionRef, type TargetRef, type TaskRun, type TraceBlob,
 } from "../domain/index.js";
 import type { Clock, IdSource, WorkRepositories, WorkUnitOfWork } from "../ports/index.js";
 import { GRADING_REQUEST_COUNTER, StorageFailure } from "../ports/index.js";
 import {selectManagedGate} from "./managed-gates.js";
-import { ensureVerificationGrader } from "./builtin-grader.js";
+import { BUILTIN_PI_JUDGE_GATE_GRADER_CONTENT, ensurePiJudgeGateGrader, ensureVerificationGrader } from "./builtin-grader.js";
 import { fail, failureOf, fromRejection, succeed, type Outcome } from "./outcome.js";
 import { once, type RequestContext } from "./requests.js";
+import { builtinPiJudgeGrader, type BuiltinPiJudgeGrader } from "./rule-definitions.js";
 
 export interface GradingDependencies { readonly units: WorkUnitOfWork; readonly clock: Clock; readonly ids: IdSource; readonly hash: Hasher }
 
@@ -42,6 +43,8 @@ export async function gateEvidence(r:WorkRepositories,run:TaskRun) {
  * Resolve worker trace material references (`worker-trace-events` / `worker-trace-raw`)
  * for gradings whose suite binding or Pi Judge opts into `includeTrace` ("events" | "raw").
  */
+export type GateGraderSelection = { definitionId: Id; revisionId: Id } | "builtin-pi-judge";
+
 export async function workerTraceMaterials(
   r: WorkRepositories,
   run: TaskRun,
@@ -50,18 +53,47 @@ export async function workerTraceMaterials(
   if (includeTrace === "none") return [];
   const archived = await gateEvidence(r, run);
   const materials: { id: string; digest: Digest }[] = [];
-  let hasEvents = false;
-  let hasRaw = false;
+  let eventsCount = 0;
+  let rawCount = 0;
   for (const [key, ref] of archived) {
-    if (key.startsWith("events:") && !hasEvents) {
-      materials.push({ id: "worker-trace-events", digest: ref.digest });
-      hasEvents = true;
-    } else if (includeTrace === "raw" && key.startsWith("transcript:") && !hasRaw) {
-      materials.push({ id: "worker-trace-raw", digest: ref.digest });
-      hasRaw = true;
+    if (key.startsWith("events:")) {
+      eventsCount += 1;
+      materials.push({
+        id: eventsCount === 1 ? "worker-trace-events" : `worker-trace-events-${eventsCount}`,
+        digest: ref.digest,
+      });
+    } else if (includeTrace === "raw" && key.startsWith("transcript:")) {
+      rawCount += 1;
+      materials.push({
+        id: rawCount === 1 ? "worker-trace-raw" : `worker-trace-raw-${rawCount}`,
+        digest: ref.digest,
+      });
     }
   }
   return materials;
+}
+
+function selectGateEvidence(evidence: Map<string, TraceBlob>, mode: "all" | "none" | "events" | "raw"): Map<string, TraceBlob> {
+  if (mode === "none") return new Map();
+  if (mode === "all" || mode === "raw") return new Map(evidence);
+  const selected = new Map<string, TraceBlob>();
+  for (const [key, ref] of evidence) {
+    if (key.startsWith("events:")) selected.set(key, ref);
+  }
+  return selected;
+}
+
+async function resolveExplicitPiJudgeGateGrader(
+  r: WorkRepositories,
+  selection: { definitionId: Id; revisionId: Id },
+): Promise<Outcome<{ ref: RevisionRef; parsed: BuiltinPiJudgeGrader }>> {
+  const rev = await r.definitions.getRevision(selection.definitionId, selection.revisionId);
+  if (!rev) return fail("not-found", "selected grader revision does not exist");
+  if (rev.kind !== "grader") return fail("invalid", "selected revision is not a grader");
+  const parsed = builtinPiJudgeGrader(rev.content);
+  if (!parsed) return fail("invalid", "selected grader is not a built-in Pi Judge grader");
+  if (parsed.scale.form !== "criteria") return fail("invalid", "a gate grader must use a criteria scale");
+  return succeed({ ref: refOf(rev), parsed });
 }
 
 function evidenceFingerprint(evidence:Map<string,TraceBlob>,hash:Hasher) {
@@ -80,29 +112,52 @@ export class Grading {
    * the exact task revision, criteria, manifest, grader and materials, and is
    * numbered by the ledger so the latest request is the one that counts.
    */
-  async requestGate(input: { requestId: string; taskRunId: Id; materials?: { id: Id; digest: Digest }[] }): Promise<Outcome<GateRequested>> {
-    const early = needId("requestId", input.requestId) ?? needId("taskRunId", input.taskRunId);
+  async requestGate(input: { requestId: string; taskRunId: Id; materials?: { id: Id; digest: Digest }[]; grader?: GateGraderSelection }): Promise<Outcome<GateRequested>> {
+    const early =
+      needId("requestId", input.requestId) ??
+      needId("taskRunId", input.taskRunId) ??
+      (input.grader && input.grader !== "builtin-pi-judge"
+        ? needId("grader.definitionId", input.grader.definitionId) ?? needId("grader.revisionId", input.grader.revisionId)
+        : undefined);
     if (early) return Promise.resolve(early);
-    const snapshot=await this.deps.units.run("read",async r=>{
+    const snapshot = await this.deps.units.run("read", async r => {
       if (await r.intents.findByRequest(input.requestId)) return succeed(null);
-      const run=await r.taskRuns.get(input.taskRunId);
-      if (!run) return fail("not-found","task run does not exist");
-      if (run.status!=="delivered") return fail("conflict","only a delivered run can be accepted");
-      const evidence=await gateEvidence(r,run);
-      return succeed(evidence);
+      const run = await r.taskRuns.get(input.taskRunId);
+      if (!run) return fail("not-found", "task run does not exist");
+      if (run.status !== "delivered") return fail("conflict", "only a delivered run can be accepted");
+      let traceMode: "all" | "none" | "events" | "raw" = "all";
+      if (!input.grader) {
+        const rev = await r.definitions.getRevision(run.taskRevision.definitionId, run.taskRevision.revisionId);
+        const parsedTask = rev && parseTaskContent(rev.content);
+        if (parsedTask?.ok && parsedTask.value.verificationCommands?.length) {
+          return fail("invalid", "tasks with verificationCommands require a built-in Pi Judge gate (pass grader: 'builtin-pi-judge' or a published criteria Pi Judge)");
+        }
+      } else if (input.grader === "builtin-pi-judge") {
+        traceMode = BUILTIN_PI_JUDGE_GATE_GRADER_CONTENT.includeTrace ?? "none";
+      } else {
+        const resolved = await resolveExplicitPiJudgeGateGrader(r, input.grader);
+        if (!resolved.ok) return resolved;
+        traceMode = resolved.value.parsed.includeTrace ?? "none";
+      }
+      if (traceMode === "none") return succeed({ traceMode, evidence: new Map<string, TraceBlob>() });
+      const evidence = selectGateEvidence(await gateEvidence(r, run), traceMode);
+      return succeed({ traceMode, evidence });
     });
     if (!snapshot.ok) return snapshot;
-    const checked=snapshot.value ?? new Map<string,TraceBlob>();
-    try {
-      for (const ref of checked.values()) await this.deps.units.verifyBlob(ref);
-    } catch (error) {
-      if (error instanceof StorageFailure && error.reason==="integrity") return fail("unavailable","archived transcript evidence is incomplete");
-      throw error;
+    const checked = snapshot.value?.evidence ?? new Map<string, TraceBlob>();
+    const checkedMode = snapshot.value?.traceMode ?? "all";
+    if (checkedMode !== "none") {
+      try {
+        for (const ref of checked.values()) await this.deps.units.verifyBlob(ref);
+      } catch (error) {
+        if (error instanceof StorageFailure && error.reason === "integrity") return fail("unavailable", "archived transcript evidence is incomplete");
+        throw error;
+      }
     }
-    const checkedFingerprint=evidenceFingerprint(checked,this.deps.hash);
+    const checkedFingerprint = evidenceFingerprint(checked, this.deps.hash);
     if (!checkedFingerprint.ok) return fromRejection(checkedFingerprint.error);
     return once<GateRequested>(this.context, { requestId: input.requestId, kind: "request-gate", input: input as unknown as JsonValue, subject: { type: "task_run", id: input.taskRunId } }, async r => {
-      const run = await r.taskRuns.get(input.taskRunId,{lock:true});
+      const run = await r.taskRuns.get(input.taskRunId, { lock: true });
       if (!run) return fail("not-found", `run ${input.taskRunId} does not exist`);
       if (run.status !== "delivered" || !run.manifest) return fail("conflict", `run ${run.id} is ${run.status}; only a delivered run can be accepted`);
       const revision = await r.definitions.getRevision(run.taskRevision.definitionId, run.taskRevision.revisionId);
@@ -111,18 +166,59 @@ export class Grading {
       const criteria = criteriaDigest(task.value, this.deps.hash);
       if (!criteria.ok) return fromRejection(criteria.error);
       if (task.value.criteria.length === 0) return fail("conflict", "the task has no criteria to judge");
+      const checksDigestRes = checksDigest(task.value, this.deps.hash);
+      if (!checksDigestRes.ok) return fromRejection(checksDigestRes.error);
+      if (task.value.verificationCommands?.length && !input.grader) {
+        return fail("invalid", "tasks with verificationCommands require a built-in Pi Judge gate (pass grader: 'builtin-pi-judge' or a published criteria Pi Judge)");
+      }
+      const at = this.deps.clock.now();
+      let graderRef: RevisionRef;
+      let parsedPiJudge: BuiltinPiJudgeGrader | undefined;
+      let traceMode: "all" | "none" | "events" | "raw" = "all";
+      if (!input.grader) {
+        const grader = await ensureVerificationGrader(r, this.deps.hash, at);
+        if (!grader.ok) return grader;
+        graderRef = grader.value;
+      } else if (input.grader === "builtin-pi-judge") {
+        const grader = await ensurePiJudgeGateGrader(r, this.deps.hash, at);
+        if (!grader.ok) return grader;
+        graderRef = grader.value;
+        parsedPiJudge = BUILTIN_PI_JUDGE_GATE_GRADER_CONTENT;
+        traceMode = parsedPiJudge.includeTrace ?? "none";
+      } else {
+        const resolved = await resolveExplicitPiJudgeGateGrader(r, input.grader);
+        if (!resolved.ok) return resolved;
+        graderRef = resolved.value.ref;
+        parsedPiJudge = resolved.value.parsed;
+        traceMode = parsedPiJudge.includeTrace ?? "none";
+      }
       const materials = [...(input.materials ?? [])];
-      if (new Set(materials.map(m=>m.id)).size !== materials.length) return fail("invalid","grading material identities must be unique");
-      const evidence=await gateEvidence(r,run);
-      const fingerprint=evidenceFingerprint(evidence,this.deps.hash);
-      if (!fingerprint.ok) return fromRejection(fingerprint.error);
-      if (fingerprint.value!==checkedFingerprint.value) return fail("stale","the run's transcript evidence changed during verification");
-      if (materials.some(m=>/^(transcript|events):/.test(m.id) && !evidence.has(m.id))) return fail("invalid","transcript materials must refer to evidence archived for this run");
-      for (const [id,ref] of evidence) {
-        const digest=ref.digest;
-        const supplied = materials.find(m=>m.id === id);
-        if (supplied && supplied.digest !== digest) return fail("invalid","explicit material conflicts with frozen transcript evidence");
-        if (!supplied) materials.push({id,digest});
+      if (new Set(materials.map(m => m.id)).size !== materials.length) return fail("invalid", "grading material identities must be unique");
+      const allEvidence = await gateEvidence(r, run);
+      if (materials.some(m => /^(transcript|events):/.test(m.id) && !allEvidence.has(m.id))) {
+        return fail("invalid", "transcript materials must refer to evidence archived for this run");
+      }
+      for (const m of materials) {
+        if (/^(transcript|events):/.test(m.id)) {
+          const expected = allEvidence.get(m.id);
+          if (!expected || expected.digest !== m.digest) {
+            return fail("invalid", "explicit material conflicts with frozen transcript evidence");
+          }
+        }
+      }
+      let archivedEvidenceDigest: Digest | undefined;
+      if (traceMode !== "none") {
+        const selectedEvidence = selectGateEvidence(allEvidence, traceMode);
+        const fingerprint = evidenceFingerprint(selectedEvidence, this.deps.hash);
+        if (!fingerprint.ok) return fromRejection(fingerprint.error);
+        if (fingerprint.value !== checkedFingerprint.value) return fail("stale", "the run's transcript evidence changed during verification");
+        for (const [id, ref] of selectedEvidence) {
+          const digest = ref.digest;
+          const supplied = materials.find(m => m.id === id);
+          if (supplied && supplied.digest !== digest) return fail("invalid", "explicit material conflicts with frozen transcript evidence");
+          if (!supplied) materials.push({ id, digest });
+        }
+        if (selectedEvidence.size > 0) archivedEvidenceDigest = fingerprint.value;
       }
       const materialsFingerprint = materialsDigest(materials, this.deps.hash);
       if (!materialsFingerprint.ok) return fromRejection(materialsFingerprint.error);
@@ -132,19 +228,42 @@ export class Grading {
         if (!digest.ok) return fromRejection(digest.error);
         targets.push({ type: item.type, id: item.id, digest: digest.value });
       }
-      const at = this.deps.clock.now();
-      const grader = await ensureVerificationGrader(r, this.deps.hash, at);
-      if (!grader.ok) return grader;
-      const binding = { taskRevision: run.taskRevision, criteriaDigest: criteria.value, manifestDigest: run.manifest.digest, graderRevision: grader.value, materialsDigest: materialsFingerprint.value, ...(evidence.size ? {archivedEvidenceDigest:fingerprint.value} : {}), expectedCriteria: task.value.criteria.map(c => c.id) };
-      const summary = {taskRunId:run.id, criteria:task.value.criteria.map(c=>({id:c.id,statement:c.statement}))};
-      const existing = (await r.gradings.listForTaskRun(run.id)).reverse().find(g=>
-        g.purpose==="gate" && g.status==="running" && sameFrozenGate(g,{binding,materials}));
-      if (existing) return succeed({...summary,gradingId:existing.id,requestSeq:existing.requestSeq});
+      const binding = {
+        taskRevision: run.taskRevision,
+        criteriaDigest: criteria.value,
+        manifestDigest: run.manifest.digest,
+        graderRevision: graderRef,
+        materialsDigest: materialsFingerprint.value,
+        ...(archivedEvidenceDigest ? { archivedEvidenceDigest } : {}),
+        expectedCriteria: task.value.criteria.map(c => c.id),
+        ...(checksDigestRes.value && task.value.verificationCommands?.length
+          ? {
+              checksDigest: checksDigestRes.value,
+              expectedChecks: task.value.verificationCommands.map(c => c.id),
+            }
+          : {}),
+      };
+      const summary = { taskRunId: run.id, criteria: task.value.criteria.map(c => ({ id: c.id, statement: c.statement })) };
+      const existing = (await r.gradings.listForTaskRun(run.id)).reverse().find(g =>
+        g.purpose === "gate" && g.status === "running" && sameFrozenGate(g, { binding, materials }));
+      if (existing) return succeed({ ...summary, gradingId: existing.id, requestSeq: existing.requestSeq });
       const requestSeq = await r.sequences.next(GRADING_REQUEST_COUNTER);
       const gradingId = this.deps.ids.next();
       const created = createGrading({
-        id: gradingId, purpose: "gate", origin: { type: "gate", taskRunId: run.id }, requestSeq, targets, graderRevision: grader.value, grader: { strategy: "agent", scale: { form: "criteria" } }, materials,
-        binding, at,
+        id: gradingId,
+        purpose: "gate",
+        origin: { type: "gate", taskRunId: run.id },
+        requestSeq,
+        targets,
+        graderRevision: graderRef,
+        grader: {
+          strategy: "agent",
+          scale: { form: "criteria" },
+          ...(parsedPiJudge?.environmentRevisionId ? { environmentRevisionId: parsedPiJudge.environmentRevisionId } : {}),
+        },
+        materials,
+        binding,
+        at,
       });
       if (!created.ok) return fromRejection(created.error);
       await r.gradings.create(created.value.state);
@@ -165,6 +284,13 @@ export class Grading {
     return once<EvaluatorRegistered>(this.context, { requestId: input.requestId, kind: "register-external-evaluator", input: input as unknown as JsonValue, subject: { type: "grading", id: input.gradingId } }, async r => {
       const grading = await r.gradings.get(input.gradingId, { lock: true });
       if (!grading) return fail("not-found", `grading ${input.gradingId} does not exist`);
+      const graderRev = await r.definitions.getRevision(grading.graderRevision.definitionId, grading.graderRevision.revisionId);
+      if (graderRev && builtinPiJudgeGrader(graderRev.content)) {
+        return fail("forbidden", "a built-in Pi Judge gate cannot be driven by an external evaluator");
+      }
+      if (grading.binding?.checksDigest) {
+        return fail("forbidden", "a gate with deterministic verification checks cannot be driven by an external evaluator");
+      }
       const run = grading.origin.type === "gate" ? await r.taskRuns.get(grading.origin.taskRunId) : undefined;
       if (!run?.manifest) return fail("conflict", "the graded run has no frozen delivery");
       if ((await r.intents.listForSubject("run-agent-grader","grading_record",grading.id)).length) return fail("conflict","a managed evaluator already owns this gate");
@@ -202,6 +328,13 @@ export class Grading {
       const grading = await r.gradings.get(input.gradingId, { lock: true });
       if (!grading) return fail("not-found", `grading ${input.gradingId} does not exist`);
       if (grading.strategy === "test") return fail("forbidden","a test grade is computed from its frozen commands");
+      const graderRev = await r.definitions.getRevision(grading.graderRevision.definitionId, grading.graderRevision.revisionId);
+      if (graderRev && builtinPiJudgeGrader(graderRev.content)) {
+        return fail("forbidden", "a built-in Pi Judge gate cannot be driven by an external evaluator");
+      }
+      if (grading.binding?.checksDigest) {
+        return fail("forbidden", "a gate with deterministic verification checks cannot be driven by an external evaluator");
+      }
       const evaluator = grading.evaluator;
       if (evaluator?.kind==="agent" || (await r.intents.listForSubject("run-agent-grader","grading_record",grading.id)).length) return fail("forbidden","a managed evaluation accepts only its owned provider result");
       if (grading.status === "running" && grading.purpose === "gate" && evaluator?.kind === "external" && evaluator.sessionId === input.sessionId

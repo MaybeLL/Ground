@@ -185,7 +185,7 @@ export class GitTagArchive implements DeliveryReceiptPort, CodeArchivePort {
   async inspect(repositoryPath: string, item: { id: string; receipt: string }): Promise<ArchiveObservation> {
     const receipt = decodeReceipt(item.receipt);
     if (!receipt || deliveryIdOf(receipt) !== item.id) return { id: item.id, status: "unavailable", tag: "unknown", protection: { level: "unknown" } };
-    const recorded = { id: item.id, recordedCommit: receipt.commit, protection: receipt.protection ?? { level: "unknown" as const } };
+    const recorded = { id: item.id, ref: receipt.ref, recordedCommit: receipt.commit, protection: receipt.protection ?? { level: "unknown" as const } };
     // An older receipt naming "origin" cannot identify which clone owned that configuration.
     if (!stableRemote(receipt.remote)) return { ...recorded, status: null, tag: "unknown" };
     const seen = await this.observe(receipt.remote, receipt.ref, repositoryPath, true);

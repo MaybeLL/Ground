@@ -117,10 +117,10 @@ test("live integrity distinguishes tag movement, recoverable objects, confirmed 
   if (result.status !== "confirmed") return;
   const item = { id: "item", receipt: result.receipt };
   const ref = decodeReceipt(item.receipt)!.ref;
-  assert.deepEqual(await archive.inspect(r.work, item), { id: "item", protection: { level: "unknown" }, recordedCommit: first, remoteCommit: first, tag: "unchanged", status: "intact" });
+  assert.deepEqual(await archive.inspect(r.work, item), { id: "item", ref, protection: { level: "unknown" }, recordedCommit: first, remoteCommit: first, tag: "unchanged", status: "intact" });
   const second = r.commit("second");
   git(r.work, "push", "--force", r.remote, `${second}:${ref}`);
-  assert.deepEqual(await archive.inspect(r.work, item), { id: "item", protection: { level: "unknown" }, recordedCommit: first, remoteCommit: second, tag: "moved", status: "ref-changed" });
+  assert.deepEqual(await archive.inspect(r.work, item), { id: "item", ref, protection: { level: "unknown" }, recordedCommit: first, remoteCommit: second, tag: "moved", status: "ref-changed" });
   git(r.remote, "update-ref", "-d", ref);
   assert.equal((await archive.inspect(r.work, item)).tag, "missing");
   const clean = join(r.root, "clean");

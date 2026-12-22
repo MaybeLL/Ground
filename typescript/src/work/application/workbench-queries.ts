@@ -4,8 +4,8 @@
 // isolation disclosure, artifact integrity) centralized in one authoritative module.
 import {
   acceptanceOf,
-  criteriaDigest,
   executionAutonomy,
+  gateSubjectOf,
   isTerminal,
   parseEnvironmentContent,
   parseTaskContent,
@@ -20,6 +20,7 @@ import {
   type RuntimeBackend,
   type Sandbox,
   type TaskRun,
+  type VerificationCommand,
   type Work,
   type WorkConclusion,
 } from "../domain/index.js";
@@ -106,6 +107,7 @@ export interface RunDetailView {
     readonly kind: "coding" | "working";
     readonly context?: string;
     readonly criteria: readonly { readonly id: string; readonly statement: string }[];
+    readonly verificationCommands?: readonly VerificationCommand[];
     readonly content: JsonValue;
   };
   readonly inExperiment: boolean;
@@ -143,13 +145,9 @@ function deriveRunAcceptance(
   if (!run?.manifest) return { conclusion: "pending", disputed: false };
   const parsed = parseTaskContent(taskContent);
   if (!parsed.ok) return { conclusion: "pending", disputed: false };
-  const cDigest = criteriaDigest(parsed.value, hash);
-  if (!cDigest.ok) return { conclusion: "pending", disputed: false };
-  return acceptanceOf(gradings, {
-    taskRevisionId: run.taskRevision.revisionId,
-    criteriaDigest: cDigest.value,
-    manifestDigest: run.manifest.digest,
-  });
+  const subject = gateSubjectOf(run.taskRevision.revisionId, parsed.value, run.manifest.digest, hash);
+  if (!subject.ok) return { conclusion: "pending", disputed: false };
+  return acceptanceOf(gradings, subject.value);
 }
 
 export class WorkbenchQueries {
@@ -286,6 +284,9 @@ export class WorkbenchQueries {
           kind: parsedTask.ok ? parsedTask.value.kind : "coding",
           ...(taskContext !== undefined ? { context: taskContext } : {}),
           criteria: parsedTask.ok ? parsedTask.value.criteria : [],
+          ...(parsedTask.ok && parsedTask.value.verificationCommands?.length
+            ? { verificationCommands: parsedTask.value.verificationCommands }
+            : {}),
           content: taskRev?.content ?? null,
         },
         inExperiment,
@@ -326,6 +327,67 @@ export class WorkbenchQueries {
         digest: file.content.digest,
         byteLength: file.content.byteLength,
         bytes,
+      });
+    });
+  }
+
+  async readCheckOutput(input: {
+    readonly gradingId: string;
+    readonly checkId: string;
+    readonly stream: "stdout" | "stderr";
+    readonly maxBytes?: number;
+  }): Promise<Outcome<{
+    readonly gradingId: string;
+    readonly checkId: string;
+    readonly stream: "stdout" | "stderr";
+    readonly digest: string;
+    readonly byteLength: number;
+    readonly observedBytes: number;
+    readonly complete: boolean;
+    readonly truncated: boolean;
+    readonly text: string;
+  }>> {
+    if (input.stream !== "stdout" && input.stream !== "stderr") {
+      return fail("invalid", "stream must be stdout or stderr");
+    }
+    const maxBytes = input.maxBytes ?? 256 * 1024;
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+      return fail("invalid", "maxBytes must be a non-negative integer");
+    }
+    return this.deps.ctx.units.run("read", async r => {
+      const grading = await r.gradings.get(input.gradingId);
+      if (!grading) return fail("not-found", `grading ${input.gradingId} does not exist`);
+      const check = grading.checks?.find(c => c.id === input.checkId);
+      if (!check) return fail("not-found", `check ${input.checkId} not found on grading ${input.gradingId}`);
+      const ref = check[input.stream];
+      if (!ref) return fail("not-found", `check ${input.checkId} has no ${input.stream} output`);
+
+      const chunks: Uint8Array[] = [];
+      let collected = 0;
+      for (let i = 0; i < ref.chunkCount && collected < maxBytes; i++) {
+        const chunk = await r.blobs.chunk(ref.digest, i);
+        if (!chunk) return fail("unavailable", `blob chunk ${i} missing for check ${input.checkId} ${input.stream}`);
+        const remaining = maxBytes - collected;
+        chunks.push(chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk);
+        collected += Math.min(chunk.byteLength, remaining);
+      }
+      const merged = new Uint8Array(collected);
+      let offset = 0;
+      for (const c of chunks) {
+        merged.set(c, offset);
+        offset += c.byteLength;
+      }
+      const text = new TextDecoder("utf-8", { fatal: false }).decode(merged);
+      return succeed({
+        gradingId: grading.id,
+        checkId: check.id,
+        stream: input.stream,
+        digest: ref.digest,
+        byteLength: ref.byteLength,
+        observedBytes: ref.observedBytes ?? ref.byteLength,
+        complete: ref.complete,
+        truncated: ref.byteLength > maxBytes || !ref.complete,
+        text,
       });
     });
   }

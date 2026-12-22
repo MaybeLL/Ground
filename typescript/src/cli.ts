@@ -624,6 +624,18 @@ const human = (valueToPrint: unknown): string => {
   ) {
     return valueToPrint.usage;
   }
+  if (
+    valueToPrint &&
+    typeof valueToPrint === "object" &&
+    "result_type" in valueToPrint &&
+    valueToPrint.result_type === "grounds.result.work.proof/v1" &&
+    "format" in valueToPrint &&
+    valueToPrint.format === "md" &&
+    "markdown" in valueToPrint &&
+    typeof valueToPrint.markdown === "string"
+  ) {
+    return valueToPrint.markdown;
+  }
   return JSON.stringify(valueToPrint, null, 2);
 };
 /** Offline contract or quality report, told apart by its format string, with what handoff and digest commands need from either. */

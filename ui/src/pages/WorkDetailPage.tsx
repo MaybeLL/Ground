@@ -1,24 +1,45 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ClipboardCheck,
   Clock,
+  Copy,
   FileCode2,
   FileText,
   GitBranch,
+  Loader2,
   Lock,
   Navigation,
   RefreshCw,
+  Scale,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   StopCircle,
   Terminal,
+  Wrench,
   X,
   XCircle,
 } from "lucide-react";
 import { api, ApiClientError } from "../api/client";
-import type { ArtifactFileResponse, RunDetailView, RunGitDiffResponse, WorkViewResponse } from "../api/types";
+import type {
+  ArtifactFileResponse,
+  AssetDefinitionView,
+  CheckOutputResponse,
+  CriterionVerdictView,
+  DeliveryProofResponse,
+  DeterministicCheckResultView,
+  GateRuntimePolicy,
+  GradingRecordView,
+  RunDetailView,
+  RunGitDiffResponse,
+  WorkViewResponse,
+} from "../api/types";
 import { GradeBadge, IsolationBadge, StatusBadge } from "../components/Badges";
 import { DiffViewer } from "../components/DiffViewer";
 import { LogStreamPanel } from "../components/LogStreamPanel";
@@ -30,6 +51,46 @@ const TerminalModal = lazy(() =>
 );
 
 type DetailTab = "diff" | "artifacts" | "logs";
+
+function faultMessageOf(fault: GradingRecordView["fault"]): string | null {
+  if (!fault) return null;
+  if (typeof fault === "string") return fault;
+  return fault.kind ? `[${fault.kind}] ${fault.message}` : fault.message;
+}
+
+function gateStatusLabel(g: GradingRecordView): string {
+  if (g.status === "grader_fault") return "grader_fault";
+  if (g.status === "cancelled") return "cancelled";
+  if (g.status === "running") return "pending";
+  if (g.status === "completed" && g.grade?.form === "criteria") {
+    const checksOk = (g.checks ?? []).every(c => c.status === "passed" && c.exitCode === 0);
+    return g.grade.items.every(i => i.final === "satisfied") && checksOk ? "accepted" : "rejected";
+  }
+  return g.status;
+}
+
+function verdictPillClass(verdict: string | undefined): string {
+  if (verdict === "satisfied" || verdict === "corroborated") {
+    return "border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300";
+  }
+  if (verdict === "unsatisfied" || verdict === "contradicted") {
+    return "border-rose-500/30 bg-rose-500/12 text-rose-700 dark:text-rose-300";
+  }
+  return "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300";
+}
+
+function evidenceListOf(evidence: CriterionVerdictView["evidence"]): readonly string[] {
+  if (!evidence) return [];
+  if (typeof evidence === "string") return evidence.length > 0 ? [evidence] : [];
+  return evidence;
+}
+
+function isCriteriaPiJudgeGrader(asset: AssetDefinitionView): boolean {
+  const content = asset.latestContent;
+  if (!content || !asset.head.revisionId) return false;
+  const scale = content.scale as { form?: unknown } | undefined;
+  return content.strategy === "agent" && content.builtin === "pi-judge" && scale?.form === "criteria";
+}
 
 interface WorkDetailPageProps {
   workId: string | null;
@@ -62,13 +123,37 @@ export function WorkDetailPage({ workId, runId, onSelectRun, onBack, onDataChang
   const [steerInstruction, setSteerInstruction] = useState("");
   const [steerActor, setSteerActor] = useState("web-ui");
 
+  const [gateRuntimePolicy, setGateRuntimePolicy] = useState<GateRuntimePolicy>("auto");
+  const [selectedGateGrader, setSelectedGateGrader] = useState<string>("");
+  const [criteriaGraders, setCriteriaGraders] = useState<readonly AssetDefinitionView[]>([]);
+  const [showGateHistory, setShowGateHistory] = useState(false);
+  const prevHasRunningGate = useRef(false);
+
+  const [openCheckOutput, setOpenCheckOutput] = useState<{
+    gradingId: string;
+    checkId: string;
+    stream: "stdout" | "stderr";
+  } | null>(null);
+  const [checkOutputCache, setCheckOutputCache] = useState<Record<string, CheckOutputResponse>>({});
+  const [checkOutputLoading, setCheckOutputLoading] = useState<string | null>(null);
+  const [checkOutputError, setCheckOutputError] = useState<Record<string, string>>({});
+
+  const [showProofModal, setShowProofModal] = useState(false);
+  const [proofLoading, setProofLoading] = useState(false);
+  const [proofData, setProofData] = useState<DeliveryProofResponse | null>(null);
+  const [proofError, setProofError] = useState<string | null>(null);
+  const [proofCopied, setProofCopied] = useState(false);
+
   useEffect(() => {
     if (runId) setActiveRunId(runId);
   }, [runId]);
 
-  const loadWorkAndRun = useCallback(async () => {
-    setLoading(true);
-    setBanner(null);
+  const loadWorkAndRun = useCallback(async (opts?: { silent?: boolean }) => {
+    const silent = opts?.silent === true;
+    if (!silent) {
+      setLoading(true);
+      setBanner(null);
+    }
     try {
       let resolvedRunId = activeRunId;
       let loadedWork: WorkViewResponse | null = null;
@@ -94,23 +179,82 @@ export function WorkDetailPage({ workId, runId, onSelectRun, onBack, onDataChang
             // standalone run
           }
         }
-        const hasCandidate = d.run.manifest?.items.some(i => i.type === "candidate");
-        if (hasCandidate) setDetailTab("diff");
-        else if (d.artifacts.length > 0) setDetailTab("artifacts");
-        else setDetailTab("logs");
+        if (!silent) {
+          const hasCandidate = d.run.manifest?.items.some(i => i.type === "candidate");
+          if (hasCandidate) setDetailTab("diff");
+          else if (d.artifacts.length > 0) setDetailTab("artifacts");
+          else setDetailTab("logs");
+        }
       } else {
         setDetail(null);
       }
     } catch (err) {
-      setBanner({ kind: "err", text: err instanceof ApiClientError ? `${err.code}: ${err.message}` : String(err) });
+      if (!silent) {
+        setBanner({ kind: "err", text: err instanceof ApiClientError ? `${err.code}: ${err.message}` : String(err) });
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [workId, activeRunId]);
 
   useEffect(() => {
     void loadWorkAndRun();
   }, [loadWorkAndRun]);
+
+  const canRunPiGate = Boolean(
+    detail && detail.run.status === "delivered" && !detail.inExperiment && detail.task.criteria.length > 0,
+  );
+  const hasRunningGate = Boolean(detail?.gradings.some(g => g.status === "running"));
+
+  useEffect(() => {
+    if (!canRunPiGate) return;
+    let cancelled = false;
+    api
+      .assets()
+      .then(res => {
+        if (!cancelled) {
+          setCriteriaGraders(res.graders.filter(isCriteriaPiJudgeGrader));
+        }
+      })
+      .catch(() => {
+        // Optional grader list; built-in Pi Judge gate remains available.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canRunPiGate]);
+
+  useEffect(() => {
+    if (prevHasRunningGate.current && !hasRunningGate) {
+      void onDataChanged();
+    }
+    prevHasRunningGate.current = hasRunningGate;
+  }, [hasRunningGate, onDataChanged]);
+
+  useEffect(() => {
+    if (!hasRunningGate) return;
+    const timer = window.setInterval(() => {
+      void loadWorkAndRun({ silent: true });
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [hasRunningGate, loadWorkAndRun]);
+
+  const sortedGradings = useMemo(() => {
+    if (!detail) return [];
+    return [...detail.gradings].sort((a, b) => {
+      const seqDiff = (b.requestSeq ?? 0) - (a.requestSeq ?? 0);
+      if (seqDiff !== 0) return seqDiff;
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+  }, [detail]);
+
+  const criteriaById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of detail?.task.criteria ?? []) {
+      map.set(c.id, c.statement);
+    }
+    return map;
+  }, [detail]);
 
   useEffect(() => {
     if (detailTab !== "diff" || !detail) return;
@@ -208,6 +352,156 @@ export function WorkDetailPage({ workId, runId, onSelectRun, onBack, onDataChang
     setSteerInstruction("");
   };
 
+  const handleLaunchPiGate = async () => {
+    if (!detail) return;
+    setBusyAction("launch-pi-gate");
+    setBanner(null);
+    try {
+      const picked = criteriaGraders.find(g => g.id === selectedGateGrader);
+      const res = await api.launchPiJudgeGate(detail.run.id, {
+        runtimePolicy: gateRuntimePolicy,
+        ...(picked?.head.revisionId
+          ? { graderId: picked.id, graderRevisionId: picked.head.revisionId }
+          : {}),
+      });
+      setBanner({
+        kind: "ok",
+        text: res.alreadyRunning
+          ? t("work.gate.alreadyRunning", { id: shortId(res.gradingId, 10) })
+          : t("work.gate.launchedOk", { id: shortId(res.gradingId, 10) }),
+      });
+      await loadWorkAndRun({ silent: true });
+      await onDataChanged();
+    } catch (err) {
+      setBanner({ kind: "err", text: err instanceof ApiClientError ? `${err.code}: ${err.message}` : String(err) });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCancelGate = async (gradingId: string) => {
+    setBusyAction(`cancel-gate:${gradingId}`);
+    setBanner(null);
+    try {
+      const res = await api.cancelGrading(gradingId);
+      setBanner({
+        kind: "ok",
+        text: t("work.gate.cancelledOk", { id: shortId(gradingId, 10), status: res.status }),
+      });
+      await loadWorkAndRun({ silent: true });
+      await onDataChanged();
+    } catch (err) {
+      setBanner({ kind: "err", text: err instanceof ApiClientError ? `${err.code}: ${err.message}` : String(err) });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleReconcileGate = async (gradingId: string) => {
+    setBusyAction(`reconcile-gate:${gradingId}`);
+    setBanner(null);
+    try {
+      const res = await api.reconcileGrading(gradingId);
+      const statusDetail = res.detail ? `${res.status} (${res.detail})` : res.status;
+      setBanner({
+        kind: "ok",
+        text: t("work.gate.reconciledOk", { id: shortId(gradingId, 10), status: statusDetail }),
+      });
+      await loadWorkAndRun({ silent: true });
+      await onDataChanged();
+    } catch (err) {
+      setBanner({ kind: "err", text: err instanceof ApiClientError ? `${err.code}: ${err.message}` : String(err) });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  useEffect(() => {
+    setOpenCheckOutput(null);
+    setShowProofModal(false);
+    setProofData(null);
+    setProofError(null);
+    setProofCopied(false);
+  }, [detail?.run.id]);
+
+  const handleToggleCheckOutput = async (gradingId: string, checkId: string, stream: "stdout" | "stderr") => {
+    if (
+      openCheckOutput?.gradingId === gradingId &&
+      openCheckOutput.checkId === checkId &&
+      openCheckOutput.stream === stream
+    ) {
+      setOpenCheckOutput(null);
+      return;
+    }
+    setOpenCheckOutput({ gradingId, checkId, stream });
+    const key = `${gradingId}:${checkId}:${stream}`;
+    if (checkOutputCache[key]) return;
+    setCheckOutputLoading(key);
+    setCheckOutputError(prev => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    try {
+      const res = await api.getCheckOutput(gradingId, checkId, stream);
+      setCheckOutputCache(prev => ({ ...prev, [key]: res }));
+    } catch (err) {
+      const message = err instanceof ApiClientError ? `${err.code}: ${err.message}` : String(err);
+      setCheckOutputError(prev => ({ ...prev, [key]: message }));
+    } finally {
+      setCheckOutputLoading(curr => (curr === key ? null : curr));
+    }
+  };
+
+  const handleOpenProofModal = async () => {
+    if (!detail) return;
+    setShowProofModal(true);
+    setProofLoading(true);
+    setProofError(null);
+    setProofCopied(false);
+    try {
+      const res = await api.getRunProof(detail.run.id);
+      setProofData(res);
+    } catch (err) {
+      setProofData(null);
+      setProofError(err instanceof ApiClientError ? `${err.code}: ${err.message}` : String(err));
+    } finally {
+      setProofLoading(false);
+    }
+  };
+
+  const handleCopyProofMarkdown = async () => {
+    if (!proofData?.markdown) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(proofData.markdown);
+        copied = true;
+      }
+    } catch {
+      // Fallback below
+    }
+    if (!copied) {
+      try {
+        const el = document.createElement("textarea");
+        el.value = proofData.markdown;
+        el.setAttribute("readonly", "");
+        el.style.position = "fixed";
+        el.style.opacity = "0";
+        document.body.appendChild(el);
+        el.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(el);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setProofCopied(true);
+      window.setTimeout(() => setProofCopied(false), 2000);
+    }
+  };
+
   if (loading && !detail) {
     return (
       <div className="rounded-2xl g-card p-12 text-center text-xs g-text-muted">{t("work.loading")}</div>
@@ -232,6 +526,367 @@ export function WorkDetailPage({ workId, runId, onSelectRun, onBack, onDataChang
   const canOpenShell = !detail.inExperiment && Boolean(detail.sandbox?.runtime);
   const canSteer = !detail.inExperiment && detail.executions.length > 0;
   const isWorkHead = workView ? workView.work.head === detail.run.id : false;
+  const latestGate = sortedGradings[0];
+  const priorGates = sortedGradings.slice(1);
+
+  const renderGateCard = (g: GradingRecordView, opts?: { isLatest?: boolean }) => {
+    const statusLabel = gateStatusLabel(g);
+    const isAdopted = detail.acceptance.adopted === g.id;
+    const faultText = faultMessageOf(g.fault);
+    const jm = g.judgeMetadata;
+    const isRunning = g.status === "running";
+
+    return (
+      <div
+        key={g.id}
+        className={`rounded-xl border p-4 space-y-3 text-xs ${
+          g.status === "grader_fault"
+            ? "border-rose-500/40 bg-rose-500/[0.04]"
+            : "g-subtle g-divider"
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {opts?.isLatest && (
+              <span className="rounded-full bg-[var(--accent-soft)] border border-[var(--accent-border)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-text)]">
+                {t("work.gate.latest")}
+              </span>
+            )}
+            <span className="font-mono text-[11px] g-text-secondary">
+              {g.requestSeq !== undefined ? `#${g.requestSeq} · ` : ""}
+              {shortId(g.id, 12)}
+            </span>
+            <StatusBadge status={statusLabel} />
+            {g.grade && g.grade.form !== "criteria" && <GradeBadge grade={g.grade} />}
+            {isAdopted && (
+              <span className="rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                {t("work.gate.adopted")}
+              </span>
+            )}
+            {isRunning && g.cancelIntent && (
+              <span className="rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                {t("work.gate.cancelPending")}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[10px] font-mono g-text-muted">
+              {formatTimestamp(g.terminalAt ?? g.completedAt ?? g.createdAt)}
+            </span>
+            {isRunning && (
+              <>
+                <button
+                  type="button"
+                  disabled={busyAction === `reconcile-gate:${g.id}`}
+                  onClick={() => void handleReconcileGate(g.id)}
+                  className="inline-flex items-center gap-1 rounded-lg g-btn-secondary disabled:opacity-50 px-2.5 py-1 text-[11px] font-medium"
+                >
+                  <Wrench className="h-3 w-3" />
+                  {t("work.gate.reconcile")}
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction === `cancel-gate:${g.id}`}
+                  onClick={() => void handleCancelGate(g.id)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/12 hover:bg-rose-500/20 disabled:opacity-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-200"
+                >
+                  <StopCircle className="h-3 w-3" />
+                  {t("work.gate.cancel")}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* JudgeMetadata summary row */}
+        {jm && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+            {(jm.judgeProvider || jm.judgeModel) && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-surface)] border g-divider px-2.5 py-0.5 g-text-secondary">
+                <Sparkles className="h-3 w-3 text-violet-500" />
+                {jm.judgeProvider ?? "pi"}
+                {jm.judgeModel ? ` / ${jm.judgeModel}` : ""}
+              </span>
+            )}
+            <IsolationBadge tag={jm.judgeIsolation} />
+            {jm.containerIsolation && <IsolationBadge tag={jm.containerIsolation} />}
+            {jm.runtimeBackend && (
+              <span className="rounded-full bg-[var(--bg-surface)] border g-divider px-2.5 py-0.5 g-text-secondary">
+                backend:{jm.runtimeBackend}
+              </span>
+            )}
+            {jm.traceIncluded && (
+              <span className="rounded-full bg-[var(--bg-surface)] border g-divider px-2.5 py-0.5 g-text-secondary">
+                trace:{jm.traceIncluded}
+              </span>
+            )}
+            {jm.metrics?.wallDurationMs !== undefined && (
+              <span className="rounded-full bg-[var(--bg-surface)] border g-divider px-2.5 py-0.5 g-text-muted">
+                {formatDurationMs(jm.metrics.wallDurationMs)}
+              </span>
+            )}
+            {jm.metrics?.totalTokens !== undefined ? (
+              <span className="rounded-full bg-[var(--bg-surface)] border g-divider px-2.5 py-0.5 g-text-muted">
+                {formatTokens(jm.metrics.totalTokens)} tok
+                {jm.metrics.usageCoverage && jm.metrics.usageCoverage !== "complete"
+                  ? ` (${jm.metrics.usageCoverage})`
+                  : ""}
+              </span>
+            ) : (
+              jm.metrics?.usageCoverage && (
+                <span className="rounded-full bg-[var(--bg-surface)] border g-divider px-2.5 py-0.5 g-text-muted">
+                  tokens:{jm.metrics.usageCoverage}
+                </span>
+              )
+            )}
+          </div>
+        )}
+
+        {/* Prominent grader_fault disclosure */}
+        {g.status === "grader_fault" && (
+          <div className="rounded-xl border border-rose-500/45 bg-rose-500/12 p-3 text-rose-800 dark:text-rose-200 space-y-1">
+            <div className="flex items-center gap-1.5 font-semibold text-xs">
+              <ShieldAlert className="h-4 w-4 text-rose-500 shrink-0" />
+              {t("work.gate.faultTitle")}
+            </div>
+            <p className="font-mono text-[11px] whitespace-pre-wrap break-words">
+              {faultText ?? "Grader reported an unspecified fault."}
+            </p>
+          </div>
+        )}
+
+        {/* Deterministic Checks (Machine Verified) */}
+        {g.checks && g.checks.length > 0 && (
+          <div className="space-y-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider g-text-secondary">
+              <Terminal className="h-3.5 w-3.5 text-[var(--accent)]" />
+              {t("work.checks.title")}
+            </div>
+            <div className="overflow-x-auto rounded-xl border g-divider bg-[var(--bg-surface)]">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b g-divider g-subtle text-[10px] uppercase tracking-wider g-text-muted">
+                    <th className="py-2 px-3 font-semibold">{t("work.checks.col.id")}</th>
+                    <th className="py-2 px-2.5 font-semibold">{t("work.checks.col.command")}</th>
+                    <th className="py-2 px-2.5 font-semibold whitespace-nowrap">{t("work.checks.col.exit")}</th>
+                    <th className="py-2 px-2.5 font-semibold whitespace-nowrap">{t("work.checks.col.duration")}</th>
+                    <th className="py-2 px-2.5 font-semibold whitespace-nowrap">{t("work.checks.col.status")}</th>
+                    <th className="py-2 px-2.5 font-semibold whitespace-nowrap">{t("work.checks.col.logs")}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y g-divider">
+                  {g.checks.map((chk: DeterministicCheckResultView) => {
+                    const isOpenHere = openCheckOutput?.gradingId === g.id && openCheckOutput.checkId === chk.id;
+                    const activeStream = isOpenHere ? openCheckOutput.stream : null;
+                    const cacheKey = activeStream ? `${g.id}:${chk.id}:${activeStream}` : null;
+                    const loadedOut = cacheKey ? checkOutputCache[cacheKey] : undefined;
+                    const isLoadingOut = cacheKey !== null && checkOutputLoading === cacheKey;
+                    const outErr = cacheKey ? checkOutputError[cacheKey] : undefined;
+                    return (
+                      <tr key={chk.id} className="align-top">
+                        <td className="py-2 px-3 font-mono font-semibold g-text whitespace-nowrap">{chk.id}</td>
+                        <td className="py-2 px-2.5 min-w-[220px] space-y-1">
+                          <div className="font-mono text-[11px] g-text-secondary break-all">
+                            {chk.argv.join(" ")}
+                          </div>
+                          {chk.workdir && (
+                            <div className="font-mono text-[10px] g-text-faint">cwd: {chk.workdir}</div>
+                          )}
+                          {isOpenHere && activeStream && (
+                            <div className="mt-2 rounded-lg border g-divider g-subtle p-2.5 space-y-1.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono g-text-muted">
+                                <span className="font-semibold g-text-secondary">{activeStream}</span>
+                                {loadedOut && (
+                                  <span>
+                                    {loadedOut.byteLength}B · {shortId(loadedOut.digest, 16)}
+                                  </span>
+                                )}
+                              </div>
+                              {isLoadingOut ? (
+                                <div className="flex items-center gap-1.5 text-[11px] g-text-muted py-2">
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  {t("work.checks.loadingOutput")}
+                                </div>
+                              ) : outErr ? (
+                                <div className="text-[11px] font-mono text-rose-600 dark:text-rose-300">{outErr}</div>
+                              ) : loadedOut ? (
+                                <>
+                                  {loadedOut.truncated && (
+                                    <div className="text-[10px] font-mono text-amber-700 dark:text-amber-300">
+                                      {t("work.checks.truncated", {
+                                        shown: loadedOut.text.length,
+                                        total: loadedOut.observedBytes,
+                                      })}
+                                    </div>
+                                  )}
+                                  <pre className="max-h-56 overflow-auto rounded-lg g-code border p-2.5 text-[11px] font-mono g-text whitespace-pre-wrap break-words">
+                                    {loadedOut.text || t("work.checks.emptyOutput")}
+                                  </pre>
+                                </>
+                              ) : null}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2 px-2.5 font-mono text-[11px] whitespace-nowrap g-text-secondary">
+                          {chk.exitCode}
+                        </td>
+                        <td className="py-2 px-2.5 font-mono text-[11px] whitespace-nowrap g-text-muted">
+                          {formatDurationMs(chk.durationMs)}
+                        </td>
+                        <td className="py-2 px-2.5 whitespace-nowrap">
+                          {chk.status === "passed" ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+                              <CheckCircle2 className="h-3 w-3" />
+                              {t("work.checks.passed")}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/35 bg-rose-500/12 px-2 py-0.5 text-[10px] font-mono font-semibold text-rose-700 dark:text-rose-300">
+                              <XCircle className="h-3 w-3" />
+                              {t("work.checks.failed")}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2 px-2.5 whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            {chk.stdout && (
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleCheckOutput(g.id, chk.id, "stdout")}
+                                className={`rounded-md border px-2 py-0.5 text-[10px] font-mono transition-colors ${
+                                  activeStream === "stdout"
+                                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold"
+                                    : "g-divider g-subtle g-text-secondary g-hover"
+                                }`}
+                              >
+                                {t("work.checks.stdout")}
+                              </button>
+                            )}
+                            {chk.stderr && (
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleCheckOutput(g.id, chk.id, "stderr")}
+                                className={`rounded-md border px-2 py-0.5 text-[10px] font-mono transition-colors ${
+                                  activeStream === "stderr"
+                                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold"
+                                    : "g-divider g-subtle g-text-secondary g-hover"
+                                }`}
+                              >
+                                {t("work.checks.stderr")}
+                              </button>
+                            )}
+                            {!chk.stdout && !chk.stderr && (
+                              <span className="font-mono text-[10px] g-text-faint">—</span>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* Per-criterion verdict matrix */}
+        {g.grade?.form === "criteria" && (
+          <div className="overflow-x-auto rounded-xl border g-divider bg-[var(--bg-surface)]">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b g-divider g-subtle text-[10px] uppercase tracking-wider g-text-muted">
+                  <th className="py-2 px-3 font-semibold">{t("work.gate.col.criterion")}</th>
+                  <th className="py-2 px-2.5 font-semibold whitespace-nowrap">{t("work.gate.col.independent")}</th>
+                  <th className="py-2 px-2.5 font-semibold whitespace-nowrap">{t("work.gate.col.reconciliation")}</th>
+                  <th className="py-2 px-2.5 font-semibold whitespace-nowrap">{t("work.gate.col.final")}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y g-divider">
+                {g.grade.items.map((item, idx) => {
+                  const cid = item.criterionId ?? item.id ?? `c-${idx + 1}`;
+                  const statement = criteriaById.get(cid);
+                  const evList = evidenceListOf(item.evidence);
+                  return (
+                    <tr key={`${cid}-${idx}`} className="align-top">
+                      <td className="py-2.5 px-3 space-y-1.5 min-w-[260px]">
+                        <div className="flex items-start gap-1.5">
+                          {item.final === "satisfied" ? (
+                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                          ) : item.final === "unsatisfied" ? (
+                            <XCircle className="h-3.5 w-3.5 text-rose-500 shrink-0 mt-0.5" />
+                          ) : (
+                            <AlertTriangle className="h-3.5 w-3.5 text-amber-500 shrink-0 mt-0.5" />
+                          )}
+                          <div className="space-y-0.5">
+                            <div className="g-text font-medium leading-snug">
+                              {statement ?? cid}
+                            </div>
+                            <div className="font-mono text-[10px] g-text-faint">{cid}</div>
+                          </div>
+                        </div>
+                        {item.rationale && (
+                          <p className="text-[11px] g-text-secondary leading-relaxed pl-5 whitespace-pre-wrap">
+                            {item.rationale}
+                          </p>
+                        )}
+                        {evList.length > 0 && (
+                          <div className="pl-5 space-y-1">
+                            <div className="text-[10px] font-semibold uppercase tracking-wider g-text-faint">
+                              {t("work.gate.evidence")}
+                            </div>
+                            <ul className="space-y-0.5 list-disc list-inside text-[11px] font-mono g-text-muted">
+                              {evList.map((ev, eIdx) => (
+                                <li key={eIdx} className="break-words">{ev}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-2.5 whitespace-nowrap">
+                        {item.independent ? (
+                          <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-mono font-medium ${verdictPillClass(item.independent)}`}>
+                            {item.independent}
+                          </span>
+                        ) : (
+                          <span className="font-mono text-[10px] g-text-faint">—</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-2.5 whitespace-nowrap">
+                        {item.reconciliation ? (
+                          <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-mono font-medium ${verdictPillClass(item.reconciliation)}`}>
+                            {item.reconciliation}
+                          </span>
+                        ) : (
+                          <span className="font-mono text-[10px] g-text-faint">—</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-2.5 whitespace-nowrap">
+                        <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-mono font-semibold ${verdictPillClass(item.final)}`}>
+                          {item.final}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* Top-level judge rationale/evidence (for non-criteria or summary notes) */}
+        {jm?.rationale && (
+          <p className="text-xs g-text-secondary leading-relaxed whitespace-pre-wrap">{jm.rationale}</p>
+        )}
+        {jm?.evidence && jm.evidence.length > 0 && (
+          <ul className="space-y-0.5 list-disc list-inside text-[11px] font-mono g-text-muted">
+            {jm.evidence.map((ev, idx) => (
+              <li key={idx} className="break-words">{ev}</li>
+            ))}
+          </ul>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-5">
@@ -282,6 +937,17 @@ export function WorkDetailPage({ workId, runId, onSelectRun, onBack, onDataChang
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {detail.run.status === "delivered" && (
+            <button
+              type="button"
+              onClick={() => void handleOpenProofModal()}
+              className="inline-flex items-center gap-1.5 rounded-lg g-btn-secondary px-3 py-1.5 text-xs font-medium"
+            >
+              <ClipboardCheck className="h-3.5 w-3.5 text-[var(--accent)]" />
+              {t("work.proof.button")}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => void loadWorkAndRun()}
@@ -436,6 +1102,157 @@ export function WorkDetailPage({ workId, runId, onSelectRun, onBack, onDataChang
         )}
       </div>
 
+      {/* Independent Gate (Pi Judge) Section */}
+      {(canRunPiGate || sortedGradings.length > 0 || (detail.task.verificationCommands?.length ?? 0) > 0) && (
+        <div className="rounded-2xl g-card p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Scale className="h-4 w-4 text-[var(--accent)]" />
+                <h3 className="text-sm font-semibold g-text">{t("work.gate.title")}</h3>
+                <StatusBadge status={detail.acceptance.conclusion} />
+                {detail.acceptance.disputed && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+                    <AlertTriangle className="h-3 w-3" />
+                    {t("work.gate.disputed")}
+                  </span>
+                )}
+              </div>
+              {canRunPiGate && <p className="text-xs g-text-muted">{t("work.gate.desc")}</p>}
+            </div>
+
+            {canRunPiGate && (
+              <div className="flex flex-wrap items-end gap-2.5">
+                <div>
+                  <label className="block text-[10px] font-medium uppercase tracking-wider g-text-muted mb-1">
+                    {t("work.gate.runtimePolicy")}
+                  </label>
+                  <select
+                    value={gateRuntimePolicy}
+                    onChange={e => setGateRuntimePolicy(e.target.value as GateRuntimePolicy)}
+                    className="rounded-lg g-input px-2.5 py-1.5 text-xs font-mono"
+                  >
+                    <option value="auto">auto</option>
+                    <option value="microsandbox">microsandbox</option>
+                    <option value="docker">docker</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-medium uppercase tracking-wider g-text-muted mb-1">
+                    {t("work.gate.grader")}
+                  </label>
+                  <select
+                    value={selectedGateGrader}
+                    onChange={e => setSelectedGateGrader(e.target.value)}
+                    className="rounded-lg g-input px-2.5 py-1.5 text-xs max-w-[240px]"
+                  >
+                    <option value="">{t("work.gate.builtinDefault")}</option>
+                    {criteriaGraders.map(g => (
+                      <option key={g.id} value={g.id}>
+                        {g.name} (v{g.head.seq})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={busyAction === "launch-pi-gate"}
+                  onClick={() => void handleLaunchPiGate()}
+                  className="inline-flex items-center gap-1.5 rounded-lg g-btn-primary disabled:opacity-50 px-3.5 py-1.5 text-xs font-semibold"
+                >
+                  {busyAction === "launch-pi-gate" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  {busyAction === "launch-pi-gate" ? t("work.gate.launching") : t("work.gate.launch")}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {hasRunningGate && (
+            <div className="flex items-center gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3.5 py-2 text-xs text-indigo-700 dark:text-indigo-200">
+              <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+              <span>{t("work.gate.runningHint")}</span>
+            </div>
+          )}
+
+          {detail.task.verificationCommands &&
+            detail.task.verificationCommands.length > 0 &&
+            !(latestGate?.checks && latestGate.checks.length > 0) && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider g-text-secondary">
+                    <Terminal className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    {t("work.checks.title")}
+                  </div>
+                  <span className="text-[11px] g-text-muted">{t("work.checks.declaredHint")}</span>
+                </div>
+                <div className="overflow-x-auto rounded-xl border g-divider bg-[var(--bg-surface)]">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b g-divider g-subtle text-[10px] uppercase tracking-wider g-text-muted">
+                        <th className="py-2 px-3 font-semibold">{t("work.checks.col.id")}</th>
+                        <th className="py-2 px-2.5 font-semibold">{t("work.checks.col.command")}</th>
+                        <th className="py-2 px-2.5 font-semibold whitespace-nowrap">{t("work.checks.col.status")}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y g-divider">
+                      {detail.task.verificationCommands.map(cmd => (
+                        <tr key={cmd.id}>
+                          <td className="py-2 px-3 font-mono font-semibold g-text whitespace-nowrap">{cmd.id}</td>
+                          <td className="py-2 px-2.5 font-mono text-[11px] g-text-secondary break-all">
+                            {cmd.argv.join(" ")}
+                            {cmd.workdir && <span className="ml-2 text-[10px] g-text-faint">(cwd: {cmd.workdir})</span>}
+                          </td>
+                          <td className="py-2 px-2.5 whitespace-nowrap">
+                            <span className="inline-flex rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-mono text-amber-800 dark:text-amber-300">
+                              {t("work.checks.pending")}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+          {latestGate ? (
+            <div className="space-y-3">
+              {renderGateCard(latestGate, { isLatest: sortedGradings.length > 1 })}
+
+              {priorGates.length > 0 && (
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowGateHistory(prev => !prev)}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium g-text-muted hover:text-[var(--text-primary)]"
+                  >
+                    {showGateHistory ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    )}
+                    {t("work.gate.history", { count: priorGates.length })}
+                  </button>
+                  {showGateHistory && (
+                    <div className="space-y-2.5">
+                      {priorGates.map(g => renderGateCard(g))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="text-xs g-text-muted">{t("work.noGates")}</div>
+          )}
+        </div>
+      )}
+
       {/* Main 2-Column Delivery & Audit */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         <div className="xl:col-span-8 space-y-3.5">
@@ -585,49 +1402,14 @@ export function WorkDetailPage({ workId, runId, onSelectRun, onBack, onDataChang
             </ul>
           </div>
 
-          <div className="rounded-2xl g-card p-5 space-y-3">
-            <h3 className="text-xs font-semibold uppercase tracking-wider g-text-muted">
-              {t("work.gates", { count: detail.gradings.length })}
-            </h3>
-            {detail.gradings.length === 0 ? (
+          {!canRunPiGate && sortedGradings.length === 0 && (
+            <div className="rounded-2xl g-card p-5 space-y-3">
+              <h3 className="text-xs font-semibold uppercase tracking-wider g-text-muted">
+                {t("work.gates", { count: 0 })}
+              </h3>
               <div className="text-xs g-text-muted">{t("work.noGates")}</div>
-            ) : (
-              <div className="space-y-2.5">
-                {detail.gradings.map(g => (
-                  <div key={g.id} className="rounded-xl g-subtle border p-3 space-y-2 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[11px] g-text-muted">{shortId(g.id, 10)}</span>
-                      <div className="flex items-center gap-1.5">
-                        <StatusBadge status={g.status} />
-                        <GradeBadge grade={g.grade} />
-                      </div>
-                    </div>
-                    {g.grade?.form === "criteria" && (
-                      <div className="space-y-1 pt-1.5 border-t g-divider">
-                        {g.grade.items.map((item, idx) => (
-                          <div key={idx} className="flex items-start gap-1.5 text-[11px]">
-                            {item.final === "satisfied" ? (
-                              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0 mt-0.5" />
-                            ) : item.final === "unsatisfied" ? (
-                              <XCircle className="h-3.5 w-3.5 text-rose-500 shrink-0 mt-0.5" />
-                            ) : (
-                              <AlertTriangle className="h-3.5 w-3.5 text-amber-500 shrink-0 mt-0.5" />
-                            )}
-                            <span className="g-text-secondary font-mono">
-                              {item.id}: <strong className="g-text">{item.final}</strong>
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    {g.judgeMetadata?.rationale && (
-                      <p className="text-xs g-text-secondary leading-relaxed">{g.judgeMetadata.rationale}</p>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+            </div>
+          )}
 
           <div className="rounded-2xl g-card p-5 space-y-3">
             <h3 className="text-xs font-semibold uppercase tracking-wider g-text-muted">
@@ -671,6 +1453,104 @@ export function WorkDetailPage({ workId, runId, onSelectRun, onBack, onDataChang
             onInterventionUpdated={() => void loadWorkAndRun()}
           />
         </Suspense>
+      )}
+
+      {showProofModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="w-full max-w-3xl rounded-2xl g-modal overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="px-6 py-4 border-b g-divider flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold g-text flex items-center gap-2">
+                  <ClipboardCheck className="h-4 w-4 text-[var(--accent)]" />
+                  {t("work.proof.modalTitle")}
+                </h3>
+                <p className="text-xs g-text-muted mt-0.5">{t("work.proof.modalDesc")}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowProofModal(false)}
+                className="rounded-lg p-1 g-text-muted g-hover"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 overflow-y-auto text-xs">
+              {proofLoading ? (
+                <div className="py-10 flex items-center justify-center gap-2 g-text-muted">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>{t("work.proof.loading")}</span>
+                </div>
+              ) : proofError ? (
+                <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-4 text-rose-700 dark:text-rose-200 font-mono">
+                  {proofError}
+                </div>
+              ) : proofData ? (
+                <>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge status={proofData.proof.acceptance.conclusion} />
+                    <StatusBadge status={proofData.proof.run.status} />
+                    {proofData.proof.execution.isolation && (
+                      <IsolationBadge tag={proofData.proof.execution.isolation} />
+                    )}
+                    <span
+                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-mono font-medium ${
+                        proofData.proof.execution.autonomy === "autonomous"
+                          ? "border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                          : "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-200"
+                      }`}
+                    >
+                      {proofData.proof.execution.autonomy}
+                    </span>
+                    {proofData.proof.warnings.length === 0 && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+                        <ShieldCheck className="h-3.5 w-3.5" />
+                        {t("work.proof.cleanBadge")}
+                      </span>
+                    )}
+                  </div>
+
+                  {proofData.proof.warnings.length > 0 && (
+                    <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-1.5 text-amber-900 dark:text-amber-200">
+                      <div className="flex items-center gap-1.5 font-semibold text-xs">
+                        <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0" />
+                        {t("work.proof.warningsTitle", { count: proofData.proof.warnings.length })}
+                      </div>
+                      <ul className="list-disc list-inside space-y-0.5 text-[11px]">
+                        {proofData.proof.warnings.map((w, idx) => (
+                          <li key={idx}>{w}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <pre className="max-h-[48vh] overflow-auto rounded-xl g-code border p-4 text-[11px] font-mono g-text whitespace-pre-wrap break-words">
+                    {proofData.markdown}
+                  </pre>
+                </>
+              ) : null}
+            </div>
+
+            <div className="px-6 py-4 border-t g-divider flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowProofModal(false)}
+                className="rounded-lg g-btn-secondary px-4 py-2 text-xs font-medium"
+              >
+                {t("common.close")}
+              </button>
+              <button
+                type="button"
+                disabled={!proofData?.markdown}
+                onClick={() => void handleCopyProofMarkdown()}
+                className="inline-flex items-center gap-1.5 rounded-lg g-btn-primary disabled:opacity-50 px-4 py-2 text-xs font-semibold"
+              >
+                {proofCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                {proofCopied ? t("work.proof.copied") : t("work.proof.copy")}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {showSteerModal && (
