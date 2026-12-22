@@ -1,6 +1,6 @@
 // REST JSON and SSE API router for `grounds ui` (ADR 0011).
 // Pure thin entry shell: delegates every read and write exclusively to `WorkApplication`
-// and `driver` workflows (`QuickRunWorkflow`, `SandboxV2TaskRunner`), never touching SQL.
+// and `driver` workflows (`QuickRunWorkflow`, `SandboxV2TaskRunner`, `PiJudgeGateDriver`), never touching SQL.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { DomainError } from "../../../errors.js";
@@ -15,7 +15,9 @@ import {
   type SecretSlotSpec,
 } from "../../domain/index.js";
 import type { Outcome, WorkApplication } from "../../application/index.js";
+import { renderDeliveryProofMarkdown, type DeliveryProofService } from "../../application/delivery-proof.js";
 import type { JudgeIsolationMode, PiSourcePolicy, TraceInclusion } from "../../application/rule-definitions.js";
+import type { PiJudgeGateDriver } from "../../driver/pi-judge-gate.js";
 import type { QuickRunWorkflow } from "../../driver/quick-run.js";
 import type { SandboxV2TaskRunner } from "../../driver/sandbox-v2-task-runner.js";
 import { parseSuiteImportText } from "../suite-import.js";
@@ -24,6 +26,8 @@ import { loadRunGitDiff } from "./git-diff.js";
 export interface WorkbenchApp extends WorkApplication {
   readonly v2Driver: SandboxV2TaskRunner;
   readonly quickRun: QuickRunWorkflow;
+  readonly gateDriver?: PiJudgeGateDriver;
+  readonly proof?: DeliveryProofService;
 }
 
 export interface ApiRouterDeps {
@@ -385,6 +389,35 @@ export async function handleApiRequest(
       return true;
     }
 
+    if (method === "GET" && (params = matchPath(pathname, "/api/runs/:runId/proof"))) {
+      if (!deps.app.proof) {
+        sendError(res, 503, "unavailable", "delivery proof service is not configured");
+        return true;
+      }
+      const format = url.searchParams.get("format") ?? "json";
+      if (format !== "json" && format !== "md") {
+        sendError(res, 400, "invalid", "format must be json or md");
+        return true;
+      }
+      const repoParam = url.searchParams.get("repo");
+      const repositoryPath = repoParam ? resolve(deps.cwd, repoParam) : undefined;
+      const built = await deps.app.proof.build({
+        runId: params.runId!,
+        ...(repositoryPath ? { repositoryPath } : {}),
+      });
+      if (!built.ok) {
+        sendOutcome(res, built);
+        return true;
+      }
+      const markdown = renderDeliveryProofMarkdown(built.value);
+      if (format === "md") {
+        sendOk(res, { format: "md", markdown, proof: built.value });
+      } else {
+        sendOk(res, { proof: built.value, markdown });
+      }
+      return true;
+    }
+
     if (method === "POST" && (params = matchPath(pathname, "/api/runs/:runId/cancel"))) {
       const body = await readJsonBody(req);
       sendOutcome(res, await deps.app.exec.cancel({
@@ -392,6 +425,92 @@ export async function handleApiRequest(
         runId: params.runId!,
         ...(str(body.reason) ? { reason: str(body.reason)! } : {}),
       }));
+      return true;
+    }
+
+    if (method === "POST" && (params = matchPath(pathname, "/api/runs/:runId/gates/pi-judge"))) {
+      if (!deps.app.gateDriver) {
+        sendError(res, 503, "unavailable", "pi-judge gate driver is not configured");
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const graderId = str(body.graderId);
+      const graderRevisionId = str(body.graderRevisionId);
+      if ((graderId && !graderRevisionId) || (!graderId && graderRevisionId)) {
+        sendError(res, 400, "invalid", "graderId and graderRevisionId must both be provided");
+        return true;
+      }
+      const runtimePolicy = str(body.runtimePolicy);
+      if (runtimePolicy && !["auto", "microsandbox", "docker"].includes(runtimePolicy)) {
+        sendError(res, 400, "invalid", "runtimePolicy must be auto, microsandbox, or docker");
+        return true;
+      }
+      const timeoutMs = num(body.timeoutMs);
+      if (body.timeoutMs !== undefined && (timeoutMs === undefined || timeoutMs <= 0)) {
+        sendError(res, 400, "invalid", "timeoutMs must be a positive integer");
+        return true;
+      }
+      const repositoryPath = str(body.repositoryPath) ? resolve(deps.cwd, str(body.repositoryPath)!) : undefined;
+      const grader = graderId && graderRevisionId
+        ? { definitionId: graderId, revisionId: graderRevisionId }
+        : ("builtin-pi-judge" as const);
+      const outcome = await deps.app.gateDriver.launchAsync({
+        requestId: reqId(body),
+        taskRunId: params.runId!,
+        grader,
+        ...(runtimePolicy ? { runtimePolicy: runtimePolicy as RuntimePolicy } : {}),
+        ...(repositoryPath ? { repositoryPath } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      });
+      sendOutcome(res, outcome, 202);
+      return true;
+    }
+
+    if (method === "POST" && (params = matchPath(pathname, "/api/gradings/:gradingId/cancel"))) {
+      const body = await readJsonBody(req);
+      const input = { requestId: reqId(body), gradingId: params.gradingId! };
+      sendOutcome(
+        res,
+        deps.app.gateDriver ? await deps.app.gateDriver.cancel(input) : await deps.app.grading.cancel(input),
+      );
+      return true;
+    }
+
+    if (method === "POST" && (params = matchPath(pathname, "/api/gradings/:gradingId/reconcile"))) {
+      await readJsonBody(req);
+      const input = { gradingId: params.gradingId! };
+      sendOutcome(
+        res,
+        deps.app.gateDriver ? await deps.app.gateDriver.reconcile(input) : await deps.app.piJudge.reconcileStale(input),
+      );
+      return true;
+    }
+
+    if (method === "GET" && (params = matchPath(pathname, "/api/gradings/:gradingId/checks/:checkId/output"))) {
+      const streamParam = url.searchParams.get("stream") ?? "stdout";
+      if (streamParam !== "stdout" && streamParam !== "stderr") {
+        sendError(res, 400, "invalid", "stream must be stdout or stderr");
+        return true;
+      }
+      const maxBytesParam = url.searchParams.get("maxBytes");
+      let maxBytes: number | undefined;
+      if (maxBytesParam !== null && maxBytesParam !== "") {
+        const parsed = Number(maxBytesParam);
+        if (!Number.isSafeInteger(parsed) || parsed < 0) {
+          sendError(res, 400, "invalid", "maxBytes must be a non-negative integer");
+          return true;
+        }
+        maxBytes = parsed;
+      }
+      sendOutcome(
+        res,
+        await deps.app.workbench.readCheckOutput({
+          gradingId: params.gradingId!,
+          checkId: params.checkId!,
+          stream: streamParam,
+          ...(maxBytes !== undefined ? { maxBytes } : {}),
+        }),
+      );
       return true;
     }
 

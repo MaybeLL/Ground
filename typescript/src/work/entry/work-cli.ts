@@ -1,4 +1,5 @@
 import { commandList, type JudgeIsolationMode, type PiSourcePolicy, type TraceInclusion } from "../application/rule-definitions.js";
+import { PiJudgeGateDriver } from "../driver/pi-judge-gate.js";
 import type { QuickRunWorkflow } from "../driver/quick-run.js";
 import type { SandboxV2TaskRunner } from "../driver/sandbox-v2-task-runner.js";
 import { runCliContainerShell, type CliTerminalIO } from "./cli-shell.js";
@@ -11,13 +12,13 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { DomainError, validation } from "../../errors.js";
 import type { ParsedArgs } from "../../cli.js";
-import { interventionKinds, isId, type CriterionVerdict, type Grade, type InterventionKind, type NetworkPolicySpec, type ProtocolStage, type RuntimePolicy, type SecretSlotSpec } from "../domain/index.js";
-import type { Outcome, WorkApplication } from "../application/index.js";
+import { interventionKinds, isId, parseVerificationCommands, type CriterionVerdict, type Grade, type InterventionKind, type NetworkPolicySpec, type ProtocolStage, type RuntimePolicy, type SecretSlotSpec, type VerificationCommand } from "../domain/index.js";
+import { renderDeliveryProofMarkdown, type Outcome, type WorkApplication } from "../application/index.js";
 
 export const WORK_GROUPS = ["task", "work", "grade", "suite", "experiment"] as const;
 export const WORK_WRITE_ACTIONS = new Set([
   "experiment:define", "experiment:launch", "experiment:resume", "experiment:cancel", "experiment:regrade",
-  "grade:start-managed","grade:define-agent","grade:define-pi-judge","grade:run-pi-judge","grade:measure", "grade:resume-test","grade:resume-evaluator", "grade:define-test", "grade:define-rule", "suite:publish", "suite:import", "suite:measure",
+  "grade:start-managed","grade:define-agent","grade:define-pi-judge","grade:run-pi-judge","grade:gate","grade:reconcile-pi-judge","grade:measure", "grade:resume-test","grade:resume-evaluator", "grade:define-test", "grade:define-rule", "suite:publish", "suite:import", "suite:measure",
   "work:resume-managed", "work:define-agent", "work:import-trace", "work:prepare-sandbox", "work:pause-sandbox", "work:release-sandbox", "work:build-environment", "work:define-environment", "work:define-oci-environment", "work:define-host-environment", "work:run-v2", "work:quick-run", "work:intervene", "work:end-intervention", "work:steer", "work:shell", "task:create", "task:revise",
   "work:save-artifact", "work:submit-artifacts", "work:start", "work:start-run", "work:continue", "work:branch", "work:select", "work:close", "work:register", "work:transcript", "work:deliver", "work:repair", "work:stop", "work:cancel",
   "grade:request", "grade:register", "grade:stage", "grade:command", "grade:submit", "grade:record", "grade:stop", "grade:cancel",
@@ -83,6 +84,16 @@ const taskMaterials = (args:ParsedArgs,deps:WorkEntryDependencies) => {
     return {name:item.name,repository:resolve(deps.cwd,item.repository),commit:item.commit};
   })};
 };
+const taskVerificationCommands = (args: ParsedArgs, deps: WorkEntryDependencies): { verificationCommands?: VerificationCommand[] } => {
+  if (raw(args, "checks-file") === undefined) return {};
+  let entries: unknown;
+  try { entries = JSON.parse(deps.readFile(need(args, "checks-file"))); } catch { throw validation("checks-file", "expected a readable JSON list of verification commands"); }
+  if (!Array.isArray(entries)) throw validation("checks-file", "expected a JSON list of verification commands");
+  if (entries.length === 0) return { verificationCommands: [] };
+  const parsed = parseVerificationCommands(entries);
+  if (!parsed.ok) throw validation("checks-file", parsed.error.message);
+  return { verificationCommands: parsed.value ?? [] };
+};
 const taskKind = (args: ParsedArgs): {kind?: "coding" | "working"} => {
   if (raw(args,"kind") === undefined) return {};
   const kind = need(args,"kind");
@@ -127,7 +138,7 @@ export function parseGrade(json: unknown): Grade {
   return { form: "criteria", items };
 }
 
-export interface WorkEntryDependencies { readonly app: WorkApplication & { readonly v2Driver?: SandboxV2TaskRunner; readonly quickRun?: QuickRunWorkflow }; readonly artifactFile:(path:string)=>Promise<{source:import("../application/artifacts.js").ArtifactSource;dispose():Promise<void>}>; readonly cwd: string; readonly readFile: (path: string) => string; readonly terminal?: CliTerminalIO }
+export interface WorkEntryDependencies { readonly app: WorkApplication & { readonly v2Driver?: SandboxV2TaskRunner; readonly quickRun?: QuickRunWorkflow; readonly gateDriver?: PiJudgeGateDriver }; readonly artifactFile:(path:string)=>Promise<{source:import("../application/artifacts.js").ArtifactSource;dispose():Promise<void>}>; readonly cwd: string; readonly readFile: (path: string) => string; readonly terminal?: CliTerminalIO }
 
 export async function executeWorkCommand(args: ParsedArgs, deps: WorkEntryDependencies): Promise<unknown> {
   const [group, action] = [args.positionals[0] ?? "", args.positionals[1] ?? ""];
@@ -212,8 +223,8 @@ async function suite(args: ParsedArgs, action: string, app: WorkApplication, dep
 
 async function task(args: ParsedArgs, action: string, app: WorkApplication, deps:WorkEntryDependencies): Promise<object> {
   switch (action) {
-    case "create": return unwrap(await app.tasks.createTask({ ...taskKind(args), ...taskOutputs(args), ...taskMaterials(args,deps), requestId: requestId(args), summary: need(args, "title"), ...(raw(args,"environment") !== undefined ? { environmentDefinitionId: need(args,"environment") } : {}), criteria: criteria(args), ...(text(args, "name") ? { name: text(args, "name")! } : {}), ...(text(args, "context") ? { context: text(args, "context")! } : {}), ...(repository(args) ? { repository: repository(args)! } : {}) }));
-    case "revise": return unwrap(await app.tasks.reviseTask({ ...taskKind(args), ...taskOutputs(args), ...taskMaterials(args,deps), requestId: requestId(args), taskId: need(args, "task"), expectedSeq: integer(args, "expected-seq"), summary: need(args, "title"), ...(raw(args,"environment") !== undefined ? { environmentDefinitionId: need(args,"environment") } : {}), criteria: criteria(args), ...(text(args, "context") ? { context: text(args, "context")! } : {}), ...(repository(args) ? { repository: repository(args)! } : {}) }));
+    case "create": return unwrap(await app.tasks.createTask({ ...taskKind(args), ...taskOutputs(args), ...taskMaterials(args,deps), ...taskVerificationCommands(args,deps), requestId: requestId(args), summary: need(args, "title"), ...(raw(args,"environment") !== undefined ? { environmentDefinitionId: need(args,"environment") } : {}), criteria: criteria(args), ...(text(args, "name") ? { name: text(args, "name")! } : {}), ...(text(args, "context") ? { context: text(args, "context")! } : {}), ...(repository(args) ? { repository: repository(args)! } : {}) }));
+    case "revise": return unwrap(await app.tasks.reviseTask({ ...taskKind(args), ...taskOutputs(args), ...taskMaterials(args,deps), ...taskVerificationCommands(args,deps), requestId: requestId(args), taskId: need(args, "task"), expectedSeq: integer(args, "expected-seq"), summary: need(args, "title"), ...(raw(args,"environment") !== undefined ? { environmentDefinitionId: need(args,"environment") } : {}), criteria: criteria(args), ...(text(args, "context") ? { context: text(args, "context")! } : {}), ...(repository(args) ? { repository: repository(args)! } : {}) }));
     case "show": return unwrap(await app.tasks.getTask(need(args, "task"), text(args, "revision") !== undefined ? integer(args, "revision") : undefined));
     case "list": return { tasks: unwrap(await app.tasks.listTasks()) };
     default: throw validation("action", `unknown task action: ${action}`);
@@ -502,6 +513,17 @@ async function work(args: ParsedArgs, action: string, app: WorkApplication, deps
       }));
       return {submitted:unwrap(await app.exec.submit({requestId:requestId(args),runId,items,...(text(args,"session") ? {sessionId:text(args,"session")} : {})}))};
     }
+    case "proof": {
+      if (!app.proof) throw new DomainError("STORAGE_TRANSIENT", "delivery proof service is unavailable", true);
+      const format = text(args, "format") ?? "md";
+      if (format !== "md" && format !== "json") throw validation("format", "must be md or json");
+      const repoArg = text(args, "repo");
+      const proof = unwrap(await app.proof.build({
+        runId: need(args, "run"),
+        ...(repoArg ? { repositoryPath: resolve(deps.cwd, repoArg) } : {}),
+      }));
+      return { format, proof, markdown: renderDeliveryProofMarkdown(proof) };
+    }
     case "deliver": return unwrap(await app.delivery.deliver({ artifactIds:many(args,"artifact"), protection: archiveProtection(args), requestId: requestId(args), runId: need(args, "run"), repositoryPath: text(args, "repo") ?? deps.cwd, commit: text(args, "commit") ?? "HEAD",
       ...(text(args, "session") ? { sessionId: text(args, "session")! } : {}), ...(text(args, "remote") ? { remote: text(args, "remote")! } : {}), ...(flag(args, "declare-stop") ? { declaresStop: true } : {}) }));
     case "stop": return unwrap(await app.exec.declareStop({ requestId: requestId(args), runId: need(args, "run"), reason: need(args, "reason") as "human" | "abandoned", ...(text(args, "session") ? { sessionId: text(args, "session")! } : {}) }));
@@ -552,11 +574,46 @@ async function grade(args: ParsedArgs, action: string, app: WorkApplication, dep
     case "run-pi-judge": {
       const policy = parseRuntimePolicy(args, { allowHost: false });
       const timeoutMs = raw(args, "timeout-ms") !== undefined ? integer(args, "timeout-ms") : undefined;
+      const repoArg = text(args, "repo");
       return unwrap(await app.piJudge.run({
         gradingId: grading(),
         ...(policy ? { runtimePolicy: policy } : {}),
+        ...(repoArg ? { repositoryPath: resolve(deps.cwd, repoArg) } : {}),
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       }));
+    }
+    case "gate": {
+      const policy = parseRuntimePolicy(args, { allowHost: false });
+      const timeoutMs = raw(args, "timeout-ms") !== undefined ? integer(args, "timeout-ms") : undefined;
+      const repoArg = text(args, "repo");
+      const graderArg = text(args, "grader");
+      const graderRevArg = text(args, "grader-revision");
+      if (graderRevArg && !graderArg) throw validation("grader", "is required when --grader-revision is supplied");
+      const grader = !graderArg || graderArg === "builtin-pi-judge"
+        ? "builtin-pi-judge" as const
+        : { definitionId: graderArg, revisionId: need(args, "grader-revision") };
+      const materials = many(args, "material").map(entry => {
+        const at = entry.indexOf("=");
+        if (at <= 0 || at === entry.length - 1) throw validation("material", "is id=digest");
+        return { id: entry.slice(0, at), digest: entry.slice(at + 1) };
+      });
+      const gateDriver = (app as WorkApplication & { gateDriver?: PiJudgeGateDriver }).gateDriver
+        ?? new PiJudgeGateDriver({ grading: app.grading, piJudge: app.piJudge });
+      return unwrap(await gateDriver.runSync({
+        requestId: requestId(args),
+        taskRunId: need(args, "run"),
+        grader,
+        ...(materials.length ? { materials } : {}),
+        ...(policy ? { runtimePolicy: policy } : {}),
+        ...(repoArg ? { repositoryPath: resolve(deps.cwd, repoArg) } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      }));
+    }
+    case "reconcile-pi-judge": {
+      const gateDriver = (app as WorkApplication & { gateDriver?: PiJudgeGateDriver }).gateDriver;
+      return unwrap(await (gateDriver
+        ? gateDriver.reconcile({ gradingId: grading() })
+        : app.piJudge.reconcileStale({ gradingId: grading() })));
     }
     case "define-pi-judge": {
       let scale: import("../domain/index.js").JsonValue;
@@ -607,7 +664,22 @@ async function grade(args: ParsedArgs, action: string, app: WorkApplication, dep
         pass: need(args, "pass"), fail: need(args, "fail"), ...(graderId ? { graderId } : {}),
         expectedSeq: graderId || text(args,"expected-seq") !== undefined ? integer(args, "expected-seq") : 0 }));
     }
-    case "request": return unwrap(await app.grading.requestGate({ requestId: requestId(args), taskRunId: need(args, "run"), materials: many(args, "material").map(entry => { const [id, digest] = entry.split("="); if (!id || !digest) throw validation("material", "is id=digest"); return { id, digest }; }) }));
+    case "request": {
+      const graderArg = text(args, "grader");
+      const graderRevArg = text(args, "grader-revision");
+      if (graderRevArg && !graderArg) throw validation("grader", "is required when --grader-revision is supplied");
+      const grader = graderArg === undefined
+        ? undefined
+        : graderArg === "builtin-pi-judge"
+          ? "builtin-pi-judge" as const
+          : { definitionId: graderArg, revisionId: need(args, "grader-revision") };
+      const materials = many(args, "material").map(entry => {
+        const at = entry.indexOf("=");
+        if (at <= 0 || at === entry.length - 1) throw validation("material", "is id=digest");
+        return { id: entry.slice(0, at), digest: entry.slice(at + 1) };
+      });
+      return unwrap(await app.grading.requestGate({ requestId: requestId(args), taskRunId: need(args, "run"), ...(grader ? { grader } : {}), materials }));
+    }
     case "register": return unwrap(await app.grading.registerExternalEvaluator({ requestId: requestId(args), gradingId: grading(), agent: { id: need(args, "agent") } }));
     case "stage": return unwrap(await app.grading.recordStage({ requestId: requestId(args), gradingId: grading(), sessionId: need(args, "session"), stage: need(args, "stage") as ProtocolStage, ...(text(args, "blind-digest") ? { blindDigest: text(args, "blind-digest")! } : {}) }));
     case "command": return unwrap(await app.grading.recordCommand({ requestId: requestId(args), gradingId: grading(), sessionId: need(args, "session"), observation: {
@@ -670,7 +742,8 @@ export const workHelp = (): string => [
   "grounds grade measure --run RUN --delivery ID --grader ID --grader-revision ID --answer-path PATH [--reference-run RUN --reference-delivery ID --reference-path PATH]",
   "grounds grade test-status|resume-test --grading ID | grade test-output --grading ID --step N --stream stdout|stderr --chunk N",
   "grounds grade define-agent --name NAME --agent ID --agent-revision REV --environment ID --environment-revision REV --rubric TEXT --scale FILE",
-  "grounds grade define-pi-judge --name NAME --rubric TEXT --scale FILE [--isolation auto|container-readonly|text-no-tools --include-trace none|events|raw --pi-source auto|bundled|image|override --provider P --model M --environment ID --environment-revision REV] | grade run-pi-judge --grading ID [--runtime auto|microsandbox|docker --timeout-ms N]",
+  "grounds grade define-pi-judge --name NAME --rubric TEXT --scale FILE [--isolation auto|container-readonly|text-no-tools --include-trace none|events|raw --pi-source auto|bundled|image|override --provider P --model M --environment ID --environment-revision REV] | grade run-pi-judge --grading ID [--repo PATH --runtime auto|microsandbox|docker --timeout-ms N]",
+  "grounds grade gate --run RUN [--grader builtin-pi-judge|ID --grader-revision REV --material ID=DIGEST... --repo PATH --runtime auto|microsandbox|docker --timeout-ms N] | grade reconcile-pi-judge --grading ID",
   '  --scale FILE JSON: {"form":"category","categories":["Pass","Partial","Fail"]} | {"form":"numeric","min":0,"max":10} | {"form":"criteria"}',
   "grounds grade start-managed --grading ID --agent ID --agent-revision REV --environment ID --environment-revision REV [--repo PATH]",
   "grounds grade evaluator-status|resume-evaluator --grading ID | grade evaluator-evidence --grading ID --stream raw|events|output|stderr|blind-raw|blind-events|blind-output|blind-stderr --chunk N",
@@ -679,8 +752,8 @@ export const workHelp = (): string => [
   "grounds suite publish --name NAME --cases-file FILE [--suite ID --expected-seq N] [--repo PATH]",
   "grounds suite import <FILE> [--name NAME --suite ID --expected-seq N]   (YAML/JSON with format: grounds.suite-import/v1, name, defaults?, cases:[{key,title,prompt,...}])",
   "grounds suite show --suite ID --revision N | suite list | suite measure --suite ID --revision N --case KEY [--binding KEY] --run RUN --delivery ID [--repo PATH]",
-  "grounds task create [--kind coding|working] [--capture final-message|files] [--materials FILE] [--required-output KEY... --optional-output KEY...] --title TEXT --criterion TEXT... [--context TEXT] [--environment ID] [--repo-remote URL --baseline REF]",
-  "grounds task revise --task ID --expected-seq N --title TEXT --criterion [ID: ]TEXT... | task show --task ID [--revision N] | task list",
+  "grounds task create [--kind coding|working] [--capture final-message|files] [--materials FILE] [--checks-file FILE] [--required-output KEY... --optional-output KEY...] --title TEXT --criterion TEXT... [--context TEXT] [--environment ID] [--repo-remote URL --baseline REF]",
+  "grounds task revise --task ID --expected-seq N --title TEXT --criterion [ID: ]TEXT... [--checks-file FILE] | task show --task ID [--revision N] | task list",
   "grounds work define-agent --name NAME --provider codex|claude-code|pi [--model MODEL] [--agent ID --expected-seq N]",
   "grounds work start --task ID --mode managed --agent ID [--agent-revision REV --repo PATH] | work managed-status|resume-managed --run RUN",
   "grounds work import-trace --run RUN --session SESSION --provider codex|claude-code|pi --file FILE --digest SHA256 | work trace --run RUN --digest SHA256 --stream raw|events --chunk N",
@@ -696,6 +769,7 @@ export const workHelp = (): string => [
   "grounds work start --task ID --mode external|none [--environment-revision ID] | work continue --work ID --expected-head RUN --mode M [--sandbox inherit|fresh] | work branch --work ID --refines RUN --mode M [--sandbox fresh|inherit]",
   "grounds work select --work ID --run RUN [--expected-head RUN] | work close --work ID | work list [--status active|closing|closed --task ID --limit N] | work show --work ID [--repo PATH] | work run --run RUN [--repo PATH]",
   "grounds work output --run RUN [--artifact ID --path PATH]   (read an archived artifact file as UTF-8 text)",
+  "grounds work proof --run RUN [--format md|json] [--repo PATH]   (export a sanitized PR-ready delivery proof with integrity, checks and gate evidence)",
   "grounds work save-artifact --run RUN [--session S] --slot KEY --file ARCHIVED_PATH=LOCAL_FILE... | work submit-artifacts --run RUN [--session S] --artifact ID...",
   "grounds work artifact --run RUN --artifact ID | work artifact-file --run RUN --artifact ID --path PATH --chunk N",
   "grounds work register --run RUN --agent NAME   (prints the session to present when delivering)",

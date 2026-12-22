@@ -6,8 +6,9 @@ import {ManagedEvaluators} from "./application/managed-evaluators.js";
 import { createHash } from "node:crypto";
 import { newUUIDv7 } from "../identity.js";
 import type { SQLStore } from "../sql-store.js";
-import { DockerRuntimeV2Adapter, GitTagArchive, GitWorktrees, HostRuntimeAdapter, MicrosandboxAdapter, PiJudgeRunner, probeDocker, probeHostRuntime, probeMicrosandbox, SqlWorkUnitOfWork } from "./adapters/index.js";
+import { DockerRuntimeV2Adapter, GitTagArchive, GitWorktrees, HostRuntimeAdapter, MicrosandboxAdapter, PiJudgeRunner, prepareContainerPiSetup, probeDocker, probeHostRuntime, probeMicrosandbox, SqlWorkUnitOfWork } from "./adapters/index.js";
 import { QuickRunWorkflow } from "./driver/quick-run.js";
+import { PiJudgeGateDriver } from "./driver/pi-judge-gate.js";
 import { SandboxV2TaskRunner } from "./driver/sandbox-v2-task-runner.js";
 import { ContainerIntervention } from "./application/container-intervention.js";
 import { PiJudgeService } from "./application/pi-judge.js";
@@ -44,14 +45,14 @@ import { EvaluationSuites } from "./application/evaluation-suites.js";
 import {MaterialWorkspaces} from "./adapters/git/material-workspaces.js";
 import { Artifacts } from "./application/artifacts.js";
 import { ArchiveRepairs } from "./application/archive-repairs.js";
-import { CodeDelivery, Grading, TaskDefinitions, TaskExecution, type WorkApplication } from "./application/index.js";
+import { CodeDelivery, DeliveryProofService, Grading, TaskDefinitions, TaskExecution, type WorkApplication } from "./application/index.js";
 
 /** The work model over a ledger, with the real clock, identifiers, hash and git. */
-export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedTaskDriver;testDriver:TestGradingDriver;v2Driver:SandboxV2TaskRunner;quickRun:QuickRunWorkflow} {
+export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedTaskDriver;testDriver:TestGradingDriver;v2Driver:SandboxV2TaskRunner;quickRun:QuickRunWorkflow;gateDriver:PiJudgeGateDriver} {
   const units = new SqlWorkUnitOfWork(store);
   const archive = new GitTagArchive();
   const shared = { units, clock: { now: () => new Date().toISOString() }, ids: { next: newUUIDv7 }, hash: (text: string) => createHash("sha256").update(text).digest("hex") };
-  const context = { units, hash: shared.hash, now: shared.clock.now, newId: newUUIDv7 };
+  const context = { units, hash: shared.hash, hashBytes: (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex"), now: shared.clock.now, newId: newUUIDv7 };
   const runtime = new DevcontainerRuntime(), ledgerId = async () => (await store.inspect()).database_id;
   const workspaces = new ManagedWorkspaces(), launcher = new DurableSandboxLauncher(workspaces);
   const runtimeRouter = new RuntimeRouter([
@@ -97,8 +98,25 @@ export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedT
       if (!selected.ok) throw new Error(selected.error.message);
       return { backend: selected.value.backend, isolation: selected.value.isolation, runtime: selected.value.runtime };
     },
+    cleanupSandbox: async (owner, runtimeBackend) => {
+      const backends = runtimeBackend ? [runtimeBackend] : (["microsandbox", "docker"] as const);
+      let cleaned = false;
+      for (const backend of backends) {
+        if (backend === "host") continue;
+        const rt = await runtimeRouter.getRuntime(backend);
+        if (!rt.ok) continue;
+        const observed = await rt.value.observe(owner).catch(() => null);
+        if (observed) {
+          await rt.value.destroy(owner, observed.instanceId).catch(() => {});
+          cleaned = true;
+        }
+      }
+      return cleaned;
+    },
   });
-  const piJudge = new PiJudgeService({ ctx: context, executor: piJudgeRunner, ledgerId });
+  const grading = new Grading(shared);
+  const piJudge = new PiJudgeService({ ctx: context, executor: piJudgeRunner, ledgerId, repairs });
+  const gateDriver = new PiJudgeGateDriver({ grading, piJudge });
   const v2Driver = new SandboxV2TaskRunner({
     units,
     workers,
@@ -108,9 +126,11 @@ export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedT
     ledgerId,
     now: shared.clock.now,
     newId: newUUIDv7,
+    prepareContainerPi: prepareContainerPiSetup,
   });
   const workbench = new WorkbenchQueries({ ctx: context, router: runtimeRouter, ledgerId });
+  const proof = new DeliveryProofService({ ctx: context, repairs });
   const tasks = new TaskDefinitions(shared);
   const quickRun = new QuickRunWorkflow({ environments, agents, tasks, exec, v2Driver, artifacts });
-  return { evaluators,artifacts,experiments,members,experimentResults:new ExperimentResults(context),experimentComparison:new ExperimentComparison(context),tests,testDriver,workers,driver,v2Driver,quickRun,agents, traces:new ProviderTraces(context,new ProviderTraceCapture()), lifecycle, sandboxes, environments, runtimeRouter, intervention, piJudge, workbench, rules, suites, repairs, tasks, exec, grading: new Grading(shared), delivery };
+  return { evaluators,artifacts,experiments,members,experimentResults:new ExperimentResults(context),experimentComparison:new ExperimentComparison(context),tests,testDriver,workers,driver,v2Driver,quickRun,gateDriver,agents, traces:new ProviderTraces(context,new ProviderTraceCapture()), lifecycle, sandboxes, environments, runtimeRouter, intervention, piJudge, proof, workbench, rules, suites, repairs, tasks, exec, grading, delivery };
 }

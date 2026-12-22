@@ -4,11 +4,17 @@ import type {
   AssetsResponse,
   BatchInspectResponse,
   BatchOverviewItem,
+  CancelGradingResponse,
+  CheckOutputResponse,
+  DeliveryProofResponse,
   ExperimentComparisonReport,
   ExperimentListResponse,
   HealthResponse,
   ImportSuiteResult,
+  LaunchPiJudgeGateRequest,
+  LaunchPiJudgeGateResponse,
   OverviewResponse,
+  ReconcileGradingResponse,
   RunDetailView,
   RunGitDiffResponse,
   SuiteListResponse,
@@ -225,6 +231,34 @@ export const api = {
       method: "POST",
       body: JSON.stringify(reason ? { reason } : {}),
     }),
+  launchPiJudgeGate: (runId: string, body: LaunchPiJudgeGateRequest = {}) =>
+    request<LaunchPiJudgeGateResponse>(`/api/runs/${encodeURIComponent(runId)}/gates/pi-judge`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  cancelGrading: (gradingId: string) =>
+    request<CancelGradingResponse>(`/api/gradings/${encodeURIComponent(gradingId)}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  reconcileGrading: (gradingId: string) =>
+    request<ReconcileGradingResponse>(`/api/gradings/${encodeURIComponent(gradingId)}/reconcile`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  getCheckOutput: (gradingId: string, checkId: string, stream: "stdout" | "stderr" = "stdout") => {
+    const params = new URLSearchParams({ stream });
+    return request<CheckOutputResponse>(
+      `/api/gradings/${encodeURIComponent(gradingId)}/checks/${encodeURIComponent(checkId)}/output?${params.toString()}`,
+    );
+  },
+  getRunProof: (runId: string, opts?: { format?: "json" | "md"; repo?: string }) => {
+    const params = new URLSearchParams();
+    if (opts?.format) params.set("format", opts.format);
+    if (opts?.repo) params.set("repo", opts.repo);
+    const qs = params.toString();
+    return request<DeliveryProofResponse>(`/api/runs/${encodeURIComponent(runId)}/proof${qs ? `?${qs}` : ""}`);
+  },
   getRunDiff: (runId: string) => request<RunGitDiffResponse>(`/api/runs/${encodeURIComponent(runId)}/diff`),
   readArtifactFile: (runId: string, artifactId: string, filePath: string) => {
     const params = new URLSearchParams({ path: filePath });

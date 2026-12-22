@@ -209,6 +209,7 @@ export async function startWorkbenchServer(options: WorkbenchServerOptions): Pro
     authUrl,
     server,
     close: async () => {
+      await options.app.gateDriver?.shutdown();
       await ptyBridge.closeAll();
       await new Promise<void>((ok, reject) => {
         server.close(err => (err ? reject(err) : ok()));
