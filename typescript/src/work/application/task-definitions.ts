@@ -1,7 +1,7 @@
 // The tasks work is done against: a stable identity with immutable, numbered
 // revisions. Changing what a task asks for is a new revision, never an edit, so
 // every run and every gate stays tied to the wording it was done against.
-import { defaultWorkingOutputs, createDefinition, isId, publishRevision, type Hasher, type Id, type JsonValue, type Revision, type TaskKind, type OutputSlot, type MaterialRepository } from "../domain/index.js";
+import { defaultWorkingOutputs, createDefinition, isId, parseVerificationCommands, publishRevision, type Hasher, type Id, type JsonValue, type Revision, type TaskKind, type OutputSlot, type MaterialRepository, type VerificationCommand } from "../domain/index.js";
 import type { Clock, IdSource, WorkUnitOfWork } from "../ports/index.js";
 import { fail, failureOf, fromRejection, succeed, type Outcome } from "./outcome.js";
 import { once, type RequestContext } from "./requests.js";
@@ -13,6 +13,7 @@ export type TaskSpec = {
   kind?: TaskKind;
   outputs?: OutputSlot[];
   materialRepositories?: MaterialRepository[];
+  verificationCommands?: VerificationCommand[];
   summary: string;
   environmentDefinitionId?: string;
   criteria: TaskCriterion[];
@@ -109,7 +110,23 @@ export class TaskDefinitions {
     const kind = spec.kind ?? (previous?.content as {kind?:TaskKind} | undefined)?.kind ?? "coding";
     const materialRepositories = spec.materialRepositories ?? (previous?.content as {materialRepositories?:MaterialRepository[]} | undefined)?.materialRepositories;
     const outputs = spec.outputs ?? (previous?.content as {outputs?:OutputSlot[]} | undefined)?.outputs ?? (kind === "working" ? defaultWorkingOutputs() : undefined);
-    const json: Record<string, JsonValue> = { kind, ...(materialRepositories ? {materialRepositories} : {}), ...(outputs ? {outputs} : {}), schemaVersion: 1, summary: spec.summary, criteria,
+    let verificationCommands: VerificationCommand[] | undefined;
+    if (spec.verificationCommands !== undefined) {
+      const parsedChecks = parseVerificationCommands(spec.verificationCommands);
+      if (!parsedChecks.ok) return fromRejection(parsedChecks.error);
+      verificationCommands = parsedChecks.value;
+    } else {
+      verificationCommands = (previous?.content as { verificationCommands?: VerificationCommand[] } | undefined)?.verificationCommands;
+    }
+    const serializedChecks = verificationCommands?.length
+      ? verificationCommands.map(c => ({
+          id: c.id,
+          argv: [...c.argv],
+          ...(c.workdir !== undefined ? { workdir: c.workdir } : {}),
+          ...(c.timeoutMs !== undefined ? { timeoutMs: c.timeoutMs } : {}),
+        }))
+      : undefined;
+    const json: Record<string, JsonValue> = { kind, ...(materialRepositories ? {materialRepositories} : {}), ...(outputs ? {outputs} : {}), ...(serializedChecks ? { verificationCommands: serializedChecks } : {}), schemaVersion: 1, summary: spec.summary, criteria,
       ...(spec.environmentDefinitionId ? { environmentDefinitionId: spec.environmentDefinitionId } : {}), ...(spec.context ? { context: spec.context } : {}), ...(spec.repository ? { repository: { remote: spec.repository.remote, baseline: spec.repository.baseline } } : {}) };
     return succeed({ json, criteria });
   }

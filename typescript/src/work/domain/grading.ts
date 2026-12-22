@@ -1,5 +1,5 @@
 import { advance, conflict, digestOf, firstInvalid, invalid, isDigest, isId, isNonNegativeInteger, isText, isTimestamp, ok, reject, unique, type Decision, type Digest, type Hasher, type Id, type Result, type Timestamp, type Versioned } from "./kernel.js";
-import { isRevisionRef, type GraderContent, type RevisionRef, type Scale } from "./definitions.js";
+import { checksDigest, criteriaDigest, isRevisionRef, type GraderContent, type RevisionRef, type Scale, type TaskContent } from "./definitions.js";
 import type { AcceptanceConclusion } from "./work.js";
 import { protocolStages, type CommandObservation, type ProtocolRecord, type ProtocolStage } from "./agent-execution.js";
 import { metricsViolations, type ExecutionMetrics } from "./metrics.js";
@@ -39,9 +39,19 @@ export interface GateBinding {
   readonly materialsDigest: Digest;
   readonly archivedEvidenceDigest?: Digest;
   readonly expectedCriteria: readonly Id[];
+  /** Order-preserving digest of required deterministic verification commands (paired with `expectedChecks`). */
+  readonly checksDigest?: Digest;
+  /** Ordered IDs of deterministic verification commands required for this gate (paired with `checksDigest`). */
+  readonly expectedChecks?: readonly Id[];
 }
+const sameExpectedChecks = (a: readonly Id[] | undefined, b: readonly Id[] | undefined): boolean =>
+  a === undefined && b === undefined
+    ? true
+    : Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((id, idx) => id === b[idx]);
 export const sameBinding = (a: GateBinding, b: GateBinding): boolean => a.taskRevision.revisionId === b.taskRevision.revisionId && a.criteriaDigest === b.criteriaDigest && a.manifestDigest === b.manifestDigest
-  && a.graderRevision.revisionId === b.graderRevision.revisionId && a.materialsDigest === b.materialsDigest && a.archivedEvidenceDigest===b.archivedEvidenceDigest && a.expectedCriteria.length === b.expectedCriteria.length && a.expectedCriteria.every(id => b.expectedCriteria.includes(id));
+  && a.graderRevision.revisionId === b.graderRevision.revisionId && a.materialsDigest === b.materialsDigest && a.archivedEvidenceDigest===b.archivedEvidenceDigest
+  && a.checksDigest === b.checksDigest && sameExpectedChecks(a.expectedChecks, b.expectedChecks)
+  && a.expectedCriteria.length === b.expectedCriteria.length && a.expectedCriteria.every(id => b.expectedCriteria.includes(id));
 /** Earlier releases sorted material IDs in host locale order. When the
  * stored digests differ, compare the complete frozen ID/digest sets. */
 export function sameFrozenGate(a: Pick<GradingRecord,"binding"|"materials">, b: Pick<GradingRecord,"binding"|"materials">): boolean {
@@ -53,7 +63,11 @@ export function sameFrozenGate(a: Pick<GradingRecord,"binding"|"materials">, b: 
   return b.materials.every(m=>byId.get(m.id)===m.digest && byId.delete(m.id));
 }
 /** What a verdict is about, ignoring who judged and with which materials: the unit an acceptance conclusion is read over. */
-const sameSubject = (a: GateBinding, b: GateBinding): boolean => a.taskRevision.revisionId === b.taskRevision.revisionId && a.criteriaDigest === b.criteriaDigest && a.manifestDigest === b.manifestDigest;
+const sameSubject = (a: GateBinding, b: GateBinding): boolean =>
+  a.taskRevision.revisionId === b.taskRevision.revisionId &&
+  a.criteriaDigest === b.criteriaDigest &&
+  a.manifestDigest === b.manifestDigest &&
+  a.checksDigest === b.checksDigest;
 
 export type Verdict = "satisfied" | "unsatisfied" | "indeterminate";
 export interface CriterionVerdict {
@@ -92,6 +106,20 @@ export type CommandOutputRef = {digest:Digest;byteLength:number;chunkCount:numbe
 export type CommandOutput = {stdout?:CommandOutputRef;stderr?:CommandOutputRef};
 export interface CommandStep { readonly output?:CommandOutput; readonly ordinal: number; readonly specDigest: Digest; readonly state: StepState; readonly exitCode?: number; readonly startedAt: Timestamp; readonly stoppedAt?: Timestamp }
 
+/** Machine-verified deterministic command check attached to a daily gate grading. */
+export interface DeterministicCheckResult {
+  readonly id: Id;
+  readonly argv: readonly string[];
+  readonly workdir?: string;
+  readonly status: "passed" | "failed";
+  readonly exitCode: number;
+  readonly durationMs: number;
+  readonly stdout?: CommandOutputRef;
+  readonly stderr?: CommandOutputRef;
+  readonly runtimeBackend?: RuntimeBackend;
+  readonly containerIsolation?: IsolationLevel;
+}
+
 export type GradingStatus = "running" | "completed" | "grader_fault" | "cancelled";
 export interface GradingLate { readonly kind: "grade" | "fault" | "step"; readonly at: Timestamp; readonly detail: string }
 
@@ -119,6 +147,8 @@ export interface GradingRecord extends Versioned {
   readonly fault?: string;
   /** Reproducible judge provenance and usage metadata recorded for Agent Judge gradings. */
   readonly judgeMetadata?: JudgeMetadata;
+  /** Machine-verified deterministic command check results for daily gates whose task declares verificationCommands. */
+  readonly checks?: readonly DeterministicCheckResult[];
   readonly lateRecords: readonly GradingLate[];
   readonly createdAt: Timestamp;
   readonly terminalAt?: Timestamp;
@@ -144,8 +174,15 @@ export const isGradingTerminal = (g: GradingRecord): boolean => g.status !== "ru
 const isTarget = (t: unknown): t is TargetRef => !!t && typeof t === "object" && ["candidate", "artifact", "trajectory"].includes((t as TargetRef).type) && isId((t as TargetRef).id) && isDigest((t as TargetRef).digest);
 const isBinding = (b: unknown): b is GateBinding => {
   const x = b as GateBinding;
+  const checksPaired =
+    (x?.checksDigest === undefined && x?.expectedChecks === undefined) ||
+    (isDigest(x?.checksDigest) &&
+      Array.isArray(x?.expectedChecks) &&
+      x.expectedChecks.length > 0 &&
+      x.expectedChecks.every(isId) &&
+      unique(x.expectedChecks));
   return !!x && typeof x === "object" && isRevisionRef(x.taskRevision, "task") && isRevisionRef(x.graderRevision, "grader") && isDigest(x.criteriaDigest) && isDigest(x.manifestDigest) && isDigest(x.materialsDigest) && (x.archivedEvidenceDigest===undefined || isDigest(x.archivedEvidenceDigest))
-    && Array.isArray(x.expectedCriteria) && x.expectedCriteria.length > 0 && x.expectedCriteria.every(isId) && unique(x.expectedCriteria);
+    && Array.isArray(x.expectedCriteria) && x.expectedCriteria.length > 0 && x.expectedCriteria.every(isId) && unique(x.expectedCriteria) && checksPaired;
 };
 
 export function createGrading(command: {
@@ -393,7 +430,69 @@ export function validateGradingSubmission(grade:Grade,g:GradingRecord,priorGates
   return valid.ok ? reuseIsSound(grade,g,priorGates) : valid;
 }
 
-export function submitGrade(g: GradingRecord, command: { grade: Grade; sessionId?: Id; judgeMetadata?: JudgeMetadata; at: Timestamp }, context: { priorGates?: readonly GradingRecord[] } = {}): Step {
+const isOutputRef = (r: unknown): r is CommandOutputRef => {
+  const x = r as CommandOutputRef;
+  return (
+    !!x &&
+    typeof x === "object" &&
+    isDigest(x.digest) &&
+    isNonNegativeInteger(x.byteLength) &&
+    isNonNegativeInteger(x.chunkCount) &&
+    typeof x.complete === "boolean" &&
+    (x.observedBytes === undefined || isNonNegativeInteger(x.observedBytes))
+  );
+};
+
+/**
+ * Validate machine-verified deterministic checks against a gate binding.
+ * When `requireComplete` is true (completed gates), every expected check declared by the
+ * binding must be present 1:1, preventing vacuous passes by external or partial evaluators.
+ */
+export function validateCheckResults(
+  checks: readonly DeterministicCheckResult[] | undefined,
+  binding: GateBinding | undefined,
+  requireComplete: boolean,
+): Result<void> {
+  if (checks !== undefined) {
+    if (!Array.isArray(checks)) return invalid("checks must be a list");
+    for (const c of checks) {
+      if (!c || typeof c !== "object" || !isId(c.id)) return invalid("every deterministic check needs an id");
+      if (!Array.isArray(c.argv) || c.argv.length === 0 || !isText(c.argv[0], 4096) || !c.argv.every((a: unknown) => typeof a === "string")) {
+        return invalid(`check ${c.id} requires a non-empty argv`);
+      }
+      if (c.status !== "passed" && c.status !== "failed") return invalid(`check ${c.id} status must be passed or failed`);
+      if (!Number.isSafeInteger(c.exitCode)) return invalid(`check ${c.id} exitCode must be a safe integer`);
+      if ((c.status === "passed") !== (c.exitCode === 0)) {
+        return invalid(`check ${c.id} status (${c.status}) disagrees with exitCode (${c.exitCode})`);
+      }
+      if (!isNonNegativeInteger(c.durationMs)) return invalid(`check ${c.id} durationMs must be a non-negative integer`);
+      if (c.stdout !== undefined && !isOutputRef(c.stdout)) return invalid(`check ${c.id} stdout ref is malformed`);
+      if (c.stderr !== undefined && !isOutputRef(c.stderr)) return invalid(`check ${c.id} stderr ref is malformed`);
+    }
+    if (!unique(checks, c => c.id)) return invalid("deterministic check ids must be unique");
+  }
+  if (binding?.checksDigest !== undefined && binding.expectedChecks !== undefined) {
+    if (requireComplete) {
+      if (!checks || checks.length !== binding.expectedChecks.length) {
+        return invalid("a gate must run and record every required deterministic verification check");
+      }
+      const seen = new Set(checks.map(c => c.id));
+      if (!binding.expectedChecks.every(id => seen.has(id))) {
+        return invalid("deterministic check results do not match the gate's expectedChecks");
+      }
+    } else if (checks) {
+      const allowed = new Set(binding.expectedChecks);
+      if (!checks.every(c => allowed.has(c.id))) {
+        return invalid("diagnostic check results contain an unknown check id");
+      }
+    }
+  } else if (checks && checks.length > 0) {
+    return invalid("deterministic checks cannot be recorded on a grading whose binding declares none");
+  }
+  return ok(undefined);
+}
+
+export function submitGrade(g: GradingRecord, command: { grade: Grade; sessionId?: Id; judgeMetadata?: JudgeMetadata; checks?: readonly DeterministicCheckResult[]; at: Timestamp }, context: { priorGates?: readonly GradingRecord[] } = {}): Step {
   if (!isTimestamp(command.at)) return invalid("at is required");
   if (isGradingTerminal(g)) return late(g, "grade", command.at, `grade submitted after the grading was ${g.status}`);
   if (g.evaluator?.kind === "external" && command.sessionId !== g.evaluator.sessionId) return reject("forbidden", "the session identity does not match the evaluator");
@@ -410,20 +509,24 @@ export function submitGrade(g: GradingRecord, command: { grade: Grade; sessionId
   }
   const valid=validateGradingSubmission(command.grade,g,context.priorGates ?? []);
   if (!valid.ok) return valid;
+  const validChecks = validateCheckResults(command.checks, g.binding, g.purpose === "gate");
+  if (!validChecks.ok) return validChecks;
   if (g.strategy === "test") {
     if (g.commandSteps.length === 0) return conflict("a test grader runs at least one command");
     if (g.commandSteps.some(s => s.state !== "stopped_result")) return conflict("every command must have stopped with a result");
   }
   if (g.evaluator?.kind === "agent" && !g.evaluatorStopped) return conflict("the evaluator's stop is not verified");
-  return advance(g, { ...base, status: "completed", grade: command.grade, ...(command.judgeMetadata ? { judgeMetadata: command.judgeMetadata } : {}), terminalAt: command.at }, [...declared, { type: "completed", gradingId: g.id, at: command.at }], "applied");
+  return advance(g, { ...base, status: "completed", grade: command.grade, ...(command.judgeMetadata ? { judgeMetadata: command.judgeMetadata } : {}), ...(command.checks?.length ? { checks: command.checks } : {}), terminalAt: command.at }, [...declared, { type: "completed", gradingId: g.id, at: command.at }], "applied");
 }
 
 /** The grader itself broke (not the thing being graded): never a score, never a quality verdict. */
-export function faultGrader(g: GradingRecord, command: { detail: string; judgeMetadata?: JudgeMetadata; at: Timestamp }): Step {
+export function faultGrader(g: GradingRecord, command: { detail: string; judgeMetadata?: JudgeMetadata; checks?: readonly DeterministicCheckResult[]; at: Timestamp }): Step {
   if (!isText(command.detail, 1024) || !isTimestamp(command.at)) return invalid("detail and at are required");
   if (isGradingTerminal(g)) return late(g, "fault", command.at, command.detail);
   if (g.cancelIntent) return settleCancel(g, {}, [], command.at, "cancel-wins");
-  return advance(g, { status: "grader_fault", fault: command.detail, ...(command.judgeMetadata ? { judgeMetadata: command.judgeMetadata } : {}), terminalAt: command.at }, [{ type: "grader-fault", gradingId: g.id, at: command.at }], "applied");
+  const validChecks = validateCheckResults(command.checks, g.binding, false);
+  if (!validChecks.ok) return validChecks;
+  return advance(g, { status: "grader_fault", fault: command.detail, ...(command.judgeMetadata ? { judgeMetadata: command.judgeMetadata } : {}), ...(command.checks?.length ? { checks: command.checks } : {}), terminalAt: command.at }, [{ type: "grader-fault", gradingId: g.id, at: command.at }], "applied");
 }
 
 export function requestGradingCancel(g: GradingRecord, command: { at: Timestamp }): Step {
@@ -442,13 +545,53 @@ export interface Acceptance {
   /** An earlier complete record on the same subject reached a different conclusion; shown, not blocking. */
   readonly disputed: boolean;
 }
-const conclusionOf = (g: GradingRecord): "accepted" | "rejected" => g.grade?.form === "criteria" && g.grade.items.every(i => i.final === "satisfied") ? "accepted" : "rejected";
+export interface GateSubject {
+  readonly taskRevisionId: Id;
+  readonly criteriaDigest: Digest;
+  readonly manifestDigest: Digest;
+  readonly checksDigest?: Digest;
+}
+
+/** Build the authoritative gate subject for a delivered run so every caller computes identical criteria & checks digests. */
+export function gateSubjectOf(
+  taskRevisionId: Id,
+  task: Pick<TaskContent, "criteria" | "verificationCommands">,
+  manifestDigest: Digest,
+  hash: Hasher,
+): Result<GateSubject> {
+  const cDigest = criteriaDigest(task, hash);
+  if (!cDigest.ok) return cDigest;
+  const kDigest = checksDigest(task, hash);
+  if (!kDigest.ok) return kDigest;
+  return ok({
+    taskRevisionId,
+    criteriaDigest: cDigest.value,
+    manifestDigest,
+    ...(kDigest.value ? { checksDigest: kDigest.value } : {}),
+  });
+}
+
+const checksComplete = (g: GradingRecord): boolean => {
+  const expected = g.binding?.expectedChecks;
+  if (!g.binding?.checksDigest && !expected) return true;
+  if (!g.binding?.checksDigest || !expected || !g.checks || g.checks.length !== expected.length) return false;
+  const seen = new Set(g.checks.map(c => c.id));
+  return expected.every(id => seen.has(id));
+};
+
+const checksPassed = (g: GradingRecord): boolean =>
+  checksComplete(g) && (g.checks ?? []).every(c => c.status === "passed" && c.exitCode === 0);
+
+const conclusionOf = (g: GradingRecord): "accepted" | "rejected" =>
+  g.grade?.form === "criteria" && g.grade.items.every(i => i.final === "satisfied") && checksPassed(g) ? "accepted" : "rejected";
+
 const isCompleteGate = (g: GradingRecord): boolean => g.purpose === "gate" && g.status === "completed" && g.grade?.form === "criteria" && g.binding !== undefined
-  && g.grade.items.length === g.binding.expectedCriteria.length && g.binding.expectedCriteria.every(id => (g.grade as { items: readonly CriterionVerdict[] }).items.some(i => i.criterionId === id));
+  && g.grade.items.length === g.binding.expectedCriteria.length && g.binding.expectedCriteria.every(id => (g.grade as { items: readonly CriterionVerdict[] }).items.some(i => i.criterionId === id))
+  && checksComplete(g);
 
 /** The acceptance of one delivered run: the latest complete gate on that exact subject, whatever grader or materials produced it. */
-export function acceptanceOf(records: readonly GradingRecord[], subject: { taskRevisionId: Id; criteriaDigest: Digest; manifestDigest: Digest }): Acceptance {
-  const reference = { taskRevision: { revisionId: subject.taskRevisionId }, criteriaDigest: subject.criteriaDigest, manifestDigest: subject.manifestDigest } as GateBinding;
+export function acceptanceOf(records: readonly GradingRecord[], subject: GateSubject): Acceptance {
+  const reference = { taskRevision: { revisionId: subject.taskRevisionId }, criteriaDigest: subject.criteriaDigest, manifestDigest: subject.manifestDigest, ...(subject.checksDigest ? { checksDigest: subject.checksDigest } : {}) } as GateBinding;
   const matching = records.filter(r => isCompleteGate(r) && sameSubject(r.binding!, reference)).sort((a, b) => a.requestSeq - b.requestSeq);
   const latest = matching[matching.length - 1];
   if (!latest) return { conclusion: "pending", disputed: false };
@@ -474,6 +617,8 @@ export function gradingViolations(g: GradingRecord): string[] {
     if (!valid.ok) problems.push(`the grade is valid for its scale: ${valid.error.message}`);
     if (g.strategy === "test" && !g.commandSteps.every(s => s.state === "stopped_result")) problems.push("a completed test grading has every command stopped with a result");
   }
+  const checksValid = validateCheckResults(g.checks, g.binding, g.purpose === "gate" && g.status === "completed");
+  if (!checksValid.ok) problems.push(`deterministic checks are valid: ${checksValid.error.message}`);
   if (g.purpose === "gate" && (!g.binding || g.scale.form !== "criteria")) problems.push("a gate has a binding and a criteria scale");
   if (g.purpose === "measure" && g.binding) problems.push("a measure has no binding");
   if (g.commandSteps.some((s, i) => s.ordinal !== i)) problems.push("command steps are numbered in sequence");

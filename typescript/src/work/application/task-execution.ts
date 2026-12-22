@@ -5,7 +5,7 @@ import {readArtifact} from "./artifacts.js";
 // Every write takes a request identity and is applied once (see requests.ts).
 // Expected refusals come back as an Outcome; storage damage is thrown.
 import {
-  acceptanceOf, addBranch, completeClose, continueWork, createTaskRun, criteriaDigest, declareExternalStop, digestOf, importTranscript, isId, parseTaskContent, refOf, registerExternalWorker,
+  acceptanceOf, addBranch, completeClose, continueWork, createTaskRun, declareExternalStop, digestOf, gateSubjectOf, importTranscript, isId, parseTaskContent, refOf, registerExternalWorker,
   requestClose, requestCancel, selectHead, start, startWork, submitManifest, workConclusion,
   isTerminal, type AcceptanceConclusion, type DeliveryItem, type Digest, type Id, type JsonValue, type Result, type Retention, type Revision, type TaskRun, type TaskRunStatus, type Work, type WorkConclusion, type WorkerMode,
   type Decision, type Hasher,
@@ -506,9 +506,9 @@ export class TaskExecution {
     if (run.status !== "delivered" || !run.manifest) return undefined;
     const revision = await r.definitions.getRevision(run.taskRevision.definitionId, run.taskRevision.revisionId);
     const task = revision && parseTaskContent(revision.content);
-    const criteria = task?.ok ? criteriaDigest(task.value, this.deps.hash) : undefined;
-    if (!criteria?.ok) return "pending";
-    return acceptanceOf(await r.gradings.listForTaskRun(run.id), { taskRevisionId: run.taskRevision.revisionId, criteriaDigest: criteria.value, manifestDigest: run.manifest.digest }).conclusion;
+    const subject = task?.ok ? gateSubjectOf(run.taskRevision.revisionId, task.value, run.manifest.digest, this.deps.hash) : undefined;
+    if (!subject?.ok) return "pending";
+    return acceptanceOf(await r.gradings.listForTaskRun(run.id), subject.value).conclusion;
   }
 
   /** What the work shows now: its head run's state and that run's acceptance. A head that is not among the work's runs is damaged data. */

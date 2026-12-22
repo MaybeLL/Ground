@@ -13,6 +13,7 @@ export type RecordedProtection = ArchiveProtection | { readonly level: "unknown"
 /** A live integrity observation. Unknown denotes an observation failure, not evidence of loss. */
 export interface ArchiveObservation {
   readonly id: string;
+  readonly ref?: string;
   readonly status: "intact" | "ref-changed" | "unavailable" | null;
   readonly protection: RecordedProtection;
   readonly tag: "unchanged" | "moved" | "missing" | "unknown";

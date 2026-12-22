@@ -53,10 +53,16 @@ export async function configuredJudge(r:WorkRepositories,g:GradingRecord) {
   return revision && agentGrader(revision.content);
 }
 
+function stripSingleJsonFence(raw: string): string {
+  const trimmed = raw.trim();
+  const match = /^```(?:json)?\s*\n([\s\S]*?)\n```$/i.exec(trimmed);
+  return match ? match[1]!.trim() : trimmed;
+}
+
 export type BlindFinding={criterionId:string;independent:"satisfied"|"unsatisfied"|"indeterminate";rationale:string;evidence:string[]};
 export function blindFindings(message:string|undefined,expected:readonly string[]):BlindFinding[]|undefined {
   let items;
-  try {items=JSON.parse(message ?? "").findings;} catch {return;}
+  try {items=JSON.parse(stripSingleJsonFence(message ?? "")).findings;} catch {return;}
   if (!Array.isArray(items) || items.length!==expected.length) return;
   const remaining=new Set(expected);
   const findings:BlindFinding[]=[];
@@ -71,15 +77,16 @@ export function blindFindings(message:string|undefined,expected:readonly string[
 
 // Provider output is untrusted JSON. Keep only fields declared by the public
 // grade contract; validateGradingSubmission checks values and provenance.
-export function gateVerdict(message:string|undefined,findings:readonly BlindFinding[]):Grade|undefined {
+export function gateVerdict(message:string|undefined,findings:readonly BlindFinding[],options?:{forbidReuse?:boolean}):Grade|undefined {
   let grade;
-  try {grade=JSON.parse(message ?? "").grade;} catch {return;}
+  try {grade=JSON.parse(stripSingleJsonFence(message ?? "")).grade;} catch {return;}
   if (grade?.form!=="criteria" || !Array.isArray(grade.items) || grade.items.length!==findings.length) return;
   const independent=new Map(findings.map(f=>[f.criterionId,f.independent]));
   const items:CriterionVerdict[]=[];
   for (const item of grade.items) {
     if (!item || !independent.has(item.criterionId) || independent.get(item.criterionId)!==item.independent ||
         !Array.isArray(item.evidence) || !item.evidence.every((v:unknown)=>typeof v==="string")) return;
+    if (options?.forbidReuse && item.reusedFrom !== undefined) return;
     const {criterionId,independent:blind,reconciliation,final,rationale,evidence,reusedFrom}=item;
     items.push({criterionId,independent:blind,reconciliation,final,rationale,evidence,...(reusedFrom===undefined ? {} : {reusedFrom})});
   }

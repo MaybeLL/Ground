@@ -83,8 +83,9 @@ export const isExecutionTerminal = (e: AgentExecution): boolean => terminalStage
 const isOwner = (o: unknown): o is ExecutionOwner => !!o && typeof o === "object" && ["task_run", "grading_record"].includes((o as ExecutionOwner).type) && isId((o as ExecutionOwner).id);
 
 export function acceptExecution(command: { id: Id; owner: ExecutionOwner; role: "worker" | "evaluator"; agentRevision: RevisionRef; capabilities: Capabilities; at: Timestamp }): Result<Decision<AgentExecution, ExecutionEvent>> {
+  const validRevision = isRevisionRef(command.agentRevision, "agent") || (command.role === "evaluator" && isRevisionRef(command.agentRevision, "grader"));
   const bad = firstInvalid([["id", isId(command.id)], ["owner", isOwner(command.owner)], ["role", command.role === "worker" || command.role === "evaluator"],
-    ["agentRevision", isRevisionRef(command.agentRevision, "agent")], ["capabilities", typeof command.capabilities?.resume === "boolean" && typeof command.capabilities.verifiableStop === "boolean" && ["full", "partial", "none"].includes(command.capabilities.events)],
+    ["agentRevision", validRevision], ["capabilities", typeof command.capabilities?.resume === "boolean" && typeof command.capabilities.verifiableStop === "boolean" && ["full", "partial", "none"].includes(command.capabilities.events)],
     ["at", isTimestamp(command.at)]]);
   if (bad) return bad;
   if (command.role === "worker" && command.owner.type !== "task_run") return invalid("a worker belongs to a task run");

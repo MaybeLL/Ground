@@ -39,19 +39,39 @@ export async function inspectWorkIntegrity(client: SQLClient): Promise<Integrity
       for (const step of grading?.commandSteps ?? []) {
         for (const ref of Object.values(step.output ?? {})) await verifyRef(ref);
       }
+      for (const check of grading?.checks ?? []) {
+        if (check.stdout) await verifyRef(check.stdout);
+        if (check.stderr) await verifyRef(check.stderr);
+      }
     }],
     ["work_experiment_runs", row => r.experiments.get(String(row.id))],
     ["work_intents", async row => {
       const intent = await r.intents.get(String(row.id));
-      if (intent?.kind !== "managed-worker") return;
-      const job = intent.payload as {executionId: string; trace?: {raw: BlobRef; events: BlobRef}; output?: BlobRef; stderr?: BlobRef};
-      const execution = await r.executions.get(job.executionId);
-      if (!execution || execution.owner.id !== intent.subject.id) throw new StorageFailure("integrity", "managed intent refers to an unrelated execution");
-      if (!job.trace && !job.output && !job.stderr && !execution.receipts.trajectory && !execution.receipts.output) return;
-      for (const ref of [job.trace?.raw, job.trace?.events, job.output, job.stderr]) await verifyRef(ref);
-      if (execution.receipts.output !== "sql-evidence:" + job.output?.digest ||
-          execution.receipts.trajectory !== "sql-evidence:" + job.trace?.raw.digest) {
-        throw new StorageFailure("integrity", "managed execution receipts disagree with its archived evidence");
+      if (intent?.kind === "managed-worker") {
+        const job = intent.payload as {executionId: string; trace?: {raw: BlobRef; events: BlobRef}; output?: BlobRef; stderr?: BlobRef};
+        const execution = await r.executions.get(job.executionId);
+        if (!execution || execution.owner.id !== intent.subject.id) throw new StorageFailure("integrity", "managed intent refers to an unrelated execution");
+        if (!job.trace && !job.output && !job.stderr && !execution.receipts.trajectory && !execution.receipts.output) return;
+        for (const ref of [job.trace?.raw, job.trace?.events, job.output, job.stderr]) await verifyRef(ref);
+        if (execution.receipts.output !== "sql-evidence:" + job.output?.digest ||
+            execution.receipts.trajectory !== "sql-evidence:" + job.trace?.raw.digest) {
+          throw new StorageFailure("integrity", "managed execution receipts disagree with its archived evidence");
+        }
+        return;
+      }
+      if (intent?.kind === "gate-blind" || intent?.kind === "evaluator-output") {
+        const record = intent.payload as {
+          executionId?: string;
+          trace?: { raw?: BlobRef; events?: BlobRef };
+          output?: BlobRef;
+          stderr?: BlobRef;
+        };
+        if (record.trace) {
+          await verifyRef(record.trace.raw);
+          await verifyRef(record.trace.events);
+        }
+        if (record.output) await verifyRef(record.output);
+        if (record.stderr) await verifyRef(record.stderr);
       }
     }],
     ["work_completion_events", async key => {
