@@ -24,10 +24,13 @@ import {
   blobChunkBytes,
   collectJobOutput,
   decodeProviderJsonl,
+  SandboxRuntimeError,
   type AgentProvider,
   type BlobSource,
   type CapturedTrace,
   type CodeArchivePort,
+  type ContainerPiPrepInput,
+  type ContainerPiPrepResult,
   type MountSpec,
   type ProviderName,
   type ResolvedSecret,
@@ -58,6 +61,8 @@ export interface SandboxV2TaskRunnerDeps {
     defaultArgv: readonly string[];
     backend: RuntimeBackend;
   }) => readonly string[];
+  /** Optional container preparation hook for bundled `pi` CLI + sanitized proxy secrets. */
+  readonly prepareContainerPi?: (input: ContainerPiPrepInput) => ContainerPiPrepResult;
 }
 
 export interface SandboxV2RunResult {
@@ -280,6 +285,33 @@ export class SandboxV2TaskRunner {
     let instanceId = ctx.sandbox?.runtime?.instanceId;
     const owner = () => ({ ledgerId, sandboxId: sandboxId! });
 
+    const prompt = buildWorkerPrompt(ctx);
+    const promptInput = provider.promptInput ?? (ctx.agent.provider === "pi" ? "arg" : "stdin");
+    const defaultArgv = promptInput === "arg"
+      ? [...provider.command(ctx.agent.model), prompt]
+      : [...provider.command(ctx.agent.model)];
+
+    let piPrep: ContainerPiPrepResult | undefined;
+    if (
+      ctx.agent.provider === "pi" &&
+      selected.backend !== "host" &&
+      !this.deps.commandOverride &&
+      this.deps.prepareContainerPi &&
+      environment.format === "grounds.oci/v1"
+    ) {
+      piPrep = this.deps.prepareContainerPi({
+        backend: selected.backend,
+        image: environment.image,
+        networkMode: environment.network.mode,
+        baseArgv: defaultArgv,
+        existingSecretEnvVars: new Set(secrets.map(s => s.slot.envVar)),
+      });
+    }
+
+    const effectiveSecrets: ResolvedSecret[] = [...secrets, ...(piPrep?.secrets ?? [])];
+    const effectiveEnv: Record<string, string> = { ...(piPrep?.env ?? {}), ...(input.extraEnv ?? {}) };
+    const hasEffectiveEnv = Object.keys(effectiveEnv).length > 0;
+
     try {
       if (!sandboxId) {
         sandboxId = this.deps.newId();
@@ -309,12 +341,16 @@ export class SandboxV2TaskRunner {
       }
 
       if (!instanceId) {
-        const mounts: MountSpec[] = [{ hostPath: workspaceDir, guestPath: "/workspace", mode: "rw" }];
+        const mounts: MountSpec[] = [
+          { hostPath: workspaceDir, guestPath: "/workspace", mode: "rw" },
+          ...(piPrep?.mounts ?? []),
+        ];
         const instance = await selected.runtime.ensureUp(owner(), {
           environment,
           mounts,
-          ...(input.extraEnv ? { env: input.extraEnv } : {}),
-          ...(secrets.length ? { secrets } : {}),
+          ...(hasEffectiveEnv ? { env: effectiveEnv } : {}),
+          ...(effectiveSecrets.length ? { secrets: effectiveSecrets } : {}),
+          ...(piPrep?.allowHostLoopback ? { allowHostLoopback: true } : {}),
           detached: true,
         });
         instanceId = instance.instanceId;
@@ -345,11 +381,6 @@ export class SandboxV2TaskRunner {
       const reserved = await this.deps.workers.reserve(ctx.run.id, runnerId, ledgerId);
       if (!reserved.ok) return reserved;
 
-      const prompt = buildWorkerPrompt(ctx);
-      const promptInput = provider.promptInput ?? (ctx.agent.provider === "pi" ? "arg" : "stdin");
-      const defaultArgv = promptInput === "arg"
-        ? [...provider.command(ctx.agent.model), prompt]
-        : [...provider.command(ctx.agent.model)];
       const argv = this.deps.commandOverride
         ? [...this.deps.commandOverride({
             provider: ctx.agent.provider,
@@ -358,20 +389,32 @@ export class SandboxV2TaskRunner {
             defaultArgv,
             backend: selected.backend,
           })]
-        : defaultArgv;
+        : (piPrep?.argv ?? defaultArgv);
 
       const workdir = environment.format === "grounds.oci/v1"
         ? (environment.workdir ?? "/workspace")
         : "/workspace";
 
-      const job = await selected.runtime.startJob(owner(), instanceId, {
-        argv,
-        cwd: workdir,
-        mode: "headless",
-        ...(promptInput === "stdin" ? { stdinText: prompt } : {}),
-        ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
-        ...(input.extraEnv ? { env: input.extraEnv } : {}),
-      });
+      let job: { readonly jobId: string; readonly runtimeBootId?: string };
+      try {
+        job = await selected.runtime.startJob(owner(), instanceId, {
+          argv,
+          cwd: workdir,
+          mode: "headless",
+          ...(promptInput === "stdin" ? { stdinText: prompt } : {}),
+          ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+          ...(hasEffectiveEnv ? { env: effectiveEnv } : {}),
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (err instanceof SandboxRuntimeError || /exec_failed|ENOENT|No such file/i.test(msg)) {
+          const hint = /No such file|ENOENT/i.test(msg)
+            ? ` (command "${argv[0]}" is not installed in the container image)`
+            : "";
+          return fail("unavailable", `failed to launch container job: ${msg}${hint}`);
+        }
+        throw err;
+      }
 
       const begun = await this.deps.workers.begin(ctx.run.id, runnerId, job.jobId);
       if (!begun.ok) return begun;
@@ -498,6 +541,7 @@ export class SandboxV2TaskRunner {
           rmSync(workspaceDir, { recursive: true, force: true });
         }
       }
+      piPrep?.cleanup();
     }
   }
 }

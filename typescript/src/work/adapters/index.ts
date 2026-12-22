@@ -7,4 +7,5 @@ export * from "./git/worktrees.js";
 export * from "./microsandbox/index.js";
 export * from "./docker/index.js";
 export * from "./host/index.js";
+export { DEFAULT_PI_OCI_IMAGE, prepareContainerPiSetup, sanitizeHostPiConfig } from "./providers/pi-container-support.js";
 export * from "./providers/pi-judge-runner.js";

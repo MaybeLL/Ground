@@ -58,6 +58,8 @@ export interface MountSpec {
 export interface ResolvedSecret {
   readonly slot: SecretSlotSpec;
   readonly value: string;
+  /** Defaults to true (strict TLS identity). Set false only for host-loopback HTTP proxies. */
+  readonly requireTlsIdentity?: boolean;
 }
 
 export interface SandboxLaunchSpec {
@@ -65,6 +67,8 @@ export interface SandboxLaunchSpec {
   readonly mounts: readonly MountSpec[];
   readonly env?: Readonly<Record<string, string>>;
   readonly secrets?: readonly ResolvedSecret[];
+  /** Allow egress to host loopback (`host.microsandbox.internal`) under `network.mode === "default"`. */
+  readonly allowHostLoopback?: boolean;
   readonly detached: boolean;
 }
 
@@ -117,6 +121,23 @@ export type TerminalEvent =
   | { readonly type: "output"; readonly chunk: LogChunk }
   | { readonly type: "gap"; readonly cursor: string }
   | { readonly type: "completed"; readonly observation: JobObservation };
+
+export interface ContainerPiPrepInput {
+  readonly backend: RuntimeBackend;
+  readonly image?: string;
+  readonly networkMode: "default" | "disabled" | "allowlist";
+  readonly baseArgv: readonly string[];
+  readonly existingSecretEnvVars?: ReadonlySet<string>;
+}
+
+export interface ContainerPiPrepResult {
+  readonly mounts: readonly MountSpec[];
+  readonly env: Readonly<Record<string, string>>;
+  readonly secrets: readonly ResolvedSecret[];
+  readonly argv: readonly string[];
+  readonly allowHostLoopback: boolean;
+  cleanup(): void;
+}
 
 export interface TerminalSession {
   readonly access: "readonly" | "interactive";
