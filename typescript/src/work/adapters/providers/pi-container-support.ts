@@ -10,8 +10,10 @@
 //      strictly in memory through Microsandbox's host secret proxy scoped to each provider's host.
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { canonicalizeManagedRoot, dataLayout } from "../../../data-layout.js";
+import { ensureManagedSubdir, privateDirectory } from "../../../runtime-files.js";
 import type {
   ContainerPiPrepInput,
   ContainerPiPrepResult,
@@ -255,7 +257,7 @@ export function sanitizeHostPiConfig(opts: SanitizePiConfigOptions): SanitizedPi
  */
 export function prepareContainerPiSetup(
   input: ContainerPiPrepInput,
-  opts: { readonly hostAgentDir?: string; readonly hostEnv?: NodeJS.ProcessEnv; readonly overrideBundlePath?: string } = {},
+  opts: { readonly hostAgentDir?: string; readonly hostEnv?: NodeJS.ProcessEnv; readonly overrideBundlePath?: string; readonly stagingDir?: string } = {},
 ): ContainerPiPrepResult {
   if (input.backend === "host") {
     return { mounts: [], env: {}, secrets: [], argv: input.baseArgv, allowHostLoopback: false, cleanup() {} };
@@ -292,12 +294,20 @@ export function prepareContainerPiSetup(
   });
 
   if (sanitized.settingsJson || sanitized.modelsJson) {
-    stagedAgentDir = realpathSync(mkdtempSync(join(tmpdir(), "grounds-pi-agent-")));
-    if (sanitized.settingsJson) {
-      writeFileSync(join(stagedAgentDir, "settings.json"), JSON.stringify(sanitized.settingsJson, null, 2), { mode: 0o600 });
-    }
-    if (sanitized.modelsJson) {
-      writeFileSync(join(stagedAgentDir, "models.json"), JSON.stringify(sanitized.modelsJson, null, 2), { mode: 0o600 });
+    const baseDir = opts.stagingDir !== undefined
+      ? privateDirectory(canonicalizeManagedRoot(opts.stagingDir))
+      : ensureManagedSubdir(dataLayout().root, "cache", "pi-agent");
+    stagedAgentDir = realpathSync(mkdtempSync(join(baseDir, "grounds-pi-agent-")));
+    try {
+      if (sanitized.settingsJson) {
+        writeFileSync(join(stagedAgentDir, "settings.json"), JSON.stringify(sanitized.settingsJson, null, 2), { mode: 0o600 });
+      }
+      if (sanitized.modelsJson) {
+        writeFileSync(join(stagedAgentDir, "models.json"), JSON.stringify(sanitized.modelsJson, null, 2), { mode: 0o600 });
+      }
+    } catch (err) {
+      try { rmSync(stagedAgentDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      throw err;
     }
     mounts.push({ hostPath: stagedAgentDir, guestPath: "/grounds-pi-agent", mode: "rw" });
     env.PI_CODING_AGENT_DIR = "/grounds-pi-agent";

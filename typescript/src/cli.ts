@@ -91,7 +91,7 @@ const optionDocs: Record<string, string> = {
   "config": "Path to the Grounds config file",
   "confirm-initialize": "Explicitly confirm initializing an empty MySQL/PostgreSQL database",
   "cwd": "Working directory for Git operations",
-  "data-home": "Override local data root for worktrees, runtime state, and cache (default ~/.grounds or $GROUNDS_DATA_HOME)",
+  "data-home": "Override local data root for worktrees, runtime state, and cache (default ~/grounds or $GROUNDS_DATA_HOME)",
   "database": "MySQL/PostgreSQL database name",
   "driver": "Storage driver: sqlite, mysql or postgres",
   "help": "Show help for the command (or global help)",
@@ -208,7 +208,7 @@ const commandHelp = (group: string, action: string): { command: string; descript
   const docs = commandDocs[key] ?? commandDocs[fallbackKey] ?? "";
   const configured = commandOptionKeys[key] ?? commandOptionKeys[fallbackKey] ?? new Set<string>();
   const overrides = commandOptionDocs[key] ?? commandOptionDocs[fallbackKey];
-  const options = [...new Set(configured).add("cwd")].sort().map((name) => ({ name, description: overrides?.[name] ?? optionDocs[name] ?? "" }));
+  const options = [...new Set(configured).add("cwd").add("data-home")].sort().map((name) => ({ name, description: overrides?.[name] ?? optionDocs[name] ?? "" }));
   const command = `${group}${action ? ` ${action}` : ""}`;
   return { command, description: docs, actions: action ? [] : (actionSets[group] ?? []), options };
 };
@@ -227,7 +227,7 @@ const formatCommandHelp = (help: { command: string; description: string; actions
   if (help.options.length) {
     lines.push("选项:");
     for (const option of help.options) lines.push(`  --${option.name.padEnd(28)} ${option.description}`);
-    lines.push("", "通用: --config PATH, --cwd DIR, --json (任意命令可用)");
+    lines.push("", "通用: --config PATH, --cwd DIR, --data-home DIR, --json (任意命令可用)");
   } else if (!help.actions.length) {
     lines.push("无参数选项。");
   }
@@ -423,9 +423,10 @@ const databaseResult = (command: "db.test" | "db.status" | "db.upgrade", metadat
 export const execute = async (argv: string[], io: CLIIO = {}): Promise<unknown> => {
   const args = parseArgs(argv); const group = args.positionals[0] ?? ""; const action = args.positionals[1] ?? ""; const cwd = value(args, "cwd", io.cwd ?? process.cwd());
   if (hasOption(args, "data-home")) {
-    const dataHome = value(args, "data-home");
-    if (!dataHome.trim()) throw validation("data-home", "must not be empty");
-    return withDataRoot(resolve(cwd, dataHome), () => executeWithParsed(args, group, action, cwd, io));
+    const rawDataHome = args.values["data-home"];
+    if (Array.isArray(rawDataHome)) throw validation("data-home", "may be given only once");
+    if (typeof rawDataHome !== "string" || !rawDataHome.trim()) throw validation("data-home", "must be a non-empty path");
+    return withDataRoot(resolve(cwd, rawDataHome), () => executeWithParsed(args, group, action, cwd, io));
   }
   return executeWithParsed(args, group, action, cwd, io);
 };
@@ -437,7 +438,7 @@ const executeWithParsed = async (args: ParsedArgs, group: string, action: string
     if (bool(args, "help") || !action || action === "help") return { result_type: "patchledger.result.help/v1", command: "help", usage: workHelp() };
     if (group==="work" && action==="host-capacity") {
       if (args.positionals.length!==2) throw validation("arguments","unexpected positional argument");
-      for (const key of Object.keys(args.values)) if (!["slots","json","cwd","config"].includes(key)) throw validation(key,"unknown option for work host-capacity");
+      for (const key of Object.keys(args.values)) if (!["slots","json","cwd","config","data-home"].includes(key)) throw validation(key,"unknown option for work host-capacity");
       if (hasOption(args,"slots")) {
         const requested=args.values.slots;
         if (typeof requested!=="string" || !/^[1-9][0-9]*$/.test(requested) || !Number.isSafeInteger(Number(requested))) throw validation("slots","expected a positive integer");

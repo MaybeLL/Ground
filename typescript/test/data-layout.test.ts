@@ -9,7 +9,7 @@ test("data root has one cross-platform default and explicit overrides win", () =
   const old = process.env.GROUNDS_DATA_HOME;
   try {
     delete process.env.GROUNDS_DATA_HOME;
-    assert.equal(dataRoot(), join(homedir(), ".grounds"));
+    assert.equal(dataRoot(), join(homedir(), "grounds"));
     process.env.GROUNDS_DATA_HOME = "/mounted/grounds";
     assert.equal(dataRoot(), "/mounted/grounds");
     assert.equal(dataRoot("other", "/workspace"), "/workspace/other");
@@ -27,7 +27,7 @@ test("all managed categories have a deterministic location without accessing dis
     root: "/persistent/grounds", config: "/persistent/grounds/config.yaml",
     database: "/persistent/grounds/grounds.db",
     workspaces: "/persistent/grounds/workspaces", runtime: "/persistent/grounds/runtime",
-    cache: "/persistent/grounds/cache", directoryRegistry: join(homedir(), ".grounds", "directory-registry"),
+    cache: "/persistent/grounds/cache", directoryRegistry: join(homedir(), "grounds", "directory-registry"),
   });
   assert.throws(() => dataLayout("relative"), (error: unknown) => error instanceof DomainError && error.code === "VALIDATION_ERROR" && String(error.details.reason).includes("absolute"));
 });

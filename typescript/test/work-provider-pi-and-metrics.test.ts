@@ -180,7 +180,7 @@ const piRealSkip = !msbProbe.available
     : undefined;
 
 test("integration: real Pi 1.1.0 inside MicrosandboxAdapter captures structured JSONL trace and aggregated token usage", { skip: piRealSkip }, async () => {
-  const baseDir = process.platform === "darwin" ? join(homedir(), ".cache", "grounds-rt-contract") : tmpdir();
+  const baseDir = process.env.GROUNDS_TEST_CONTAINER_ROOT ?? tmpdir();
   mkdirSync(baseDir, { recursive: true });
   const root = mkdtempSync(join(baseDir, "pi-m2a-"));
   const rwWork = join(root, "workspace");

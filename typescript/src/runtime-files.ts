@@ -1,4 +1,4 @@
-import { dataLayout } from "./data-layout.js";
+import { canonicalizeManagedRoot, dataLayout } from "./data-layout.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { flockSync, lockContended } from "./native-binding.js";
 import {
@@ -58,15 +58,35 @@ const runtimeDirectoryScope = new AsyncLocalStorage<{ runtimeHome: string; direc
 export function withRuntimeDirectories<T>(directories: { runtimeHome: string; directoryRegistryHome: string }, action: () => T): T {
   return runtimeDirectoryScope.run(directories, action);
 }
+/**
+ * Create and validate a private (`0o700`, non-symlink, user-owned) subdirectory
+ * under a managed Grounds root, rewriting only recognized macOS system root
+ * aliases (`/tmp`, `/var`) before traversing with `privateDirectory()`.
+ */
+export function ensureManagedSubdir(root: string, ...segments: string[]): string {
+  const canonical = canonicalizeManagedRoot(root);
+  for (const segment of segments) {
+    if (
+      !segment ||
+      segment === "." ||
+      segment === ".." ||
+      segment.includes("/") ||
+      segment.includes("\\") ||
+      segment.includes("\0")
+    ) {
+      throw validation("path", `invalid managed subdirectory segment: ${segment}`);
+    }
+  }
+  return privateDirectory(join(canonical, ...segments));
+}
 export function runtimeRoot(): string {
-  return privateDirectory(
-    runtimeDirectoryScope.getStore()?.runtimeHome ?? process.env.GROUNDS_RUNTIME_HOME ??
-      join(dataLayout().runtime, "env"),
-  );
+  const explicit = runtimeDirectoryScope.getStore()?.runtimeHome ?? process.env.GROUNDS_RUNTIME_HOME;
+  if (explicit !== undefined) return privateDirectory(canonicalizeManagedRoot(explicit));
+  return ensureManagedSubdir(dataLayout().root, "runtime", "env");
 }
 /** Directory reservations must be shared by every runtime root of this local user. */
 export function directoryRegistryLocation(): string {
-  return runtimeDirectoryScope.getStore()?.directoryRegistryHome ?? dataLayout().directoryRegistry;
+  return canonicalizeManagedRoot(runtimeDirectoryScope.getStore()?.directoryRegistryHome ?? dataLayout().directoryRegistry);
 }
 export function directoryRegistryRoot(): string {
   return privateDirectory(directoryRegistryLocation());

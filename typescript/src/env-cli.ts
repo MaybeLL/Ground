@@ -16,7 +16,7 @@ export interface EnvironmentArgs {
   values: Record<string, string | boolean | string[]>;
 }
 
-const ALLOWED_OPTIONS = new Set(["cwd", "config", "json", "help", "workspace", "definition", "argv-file", "timeout-seconds", "tail-bytes", "input-commit", "branch", "material-scope", "fixed-inputs-file", "requires-network", "artifact", "target", "source-commit", "grant-file", "service-file"]);
+const ALLOWED_OPTIONS = new Set(["cwd", "config", "data-home", "json", "help", "workspace", "definition", "argv-file", "timeout-seconds", "tail-bytes", "input-commit", "branch", "material-scope", "fixed-inputs-file", "requires-network", "artifact", "target", "source-commit", "grant-file", "service-file"]);
 const DEFAULT_TAIL_BYTES = 16 * 1024;
 const MAX_TAIL_BYTES = 256 * 1024;
 const MAX_ARGV_FILE_BYTES = 64 * 1024;
@@ -121,6 +121,7 @@ export const envHelp = (): string => [
  "env run ENVIRONMENT_ID --argv-file FILE [--timeout-seconds N] [--requires-network] [--artifact PATH]",
  "env cancel RUN_ID | env logs RUN_ID [--tail-bytes N]",
  "env list | env show ENVIRONMENT_ID | env reconcile ENVIRONMENT_ID",
+ "通用选项: [--cwd DIR] [--data-home DIR] [--json]",
  "env handoff ENVIRONMENT_ID --target DIR --source-commit SHA (仅固定Git对象，不推进宿主分支)",
  "env down ENVIRONMENT_ID (显式结束，确认停止/交接后回收私有资源；摘要、日志和已收集产物保留)",
  "env credential-grant --grant-file JSON | env credential-occupancy | env service-register --service-file JSON",

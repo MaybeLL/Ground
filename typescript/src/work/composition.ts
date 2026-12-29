@@ -4,7 +4,9 @@ import {ManagedEvaluators} from "./application/managed-evaluators.js";
 // into the application services and drivers. The only place allowed to import
 // every layer.
 import { createHash } from "node:crypto";
+import { dataLayout } from "../data-layout.js";
 import { newUUIDv7 } from "../identity.js";
+import { ensureManagedSubdir } from "../runtime-files.js";
 import type { SQLStore } from "../sql-store.js";
 import { DockerRuntimeV2Adapter, GitTagArchive, GitWorktrees, HostRuntimeAdapter, MicrosandboxAdapter, PiJudgeRunner, prepareContainerPiSetup, probeDocker, probeHostRuntime, probeMicrosandbox, SqlWorkUnitOfWork } from "./adapters/index.js";
 import { QuickRunWorkflow } from "./driver/quick-run.js";
@@ -126,6 +128,7 @@ export function composeWork(store: SQLStore): WorkApplication & {driver:ManagedT
     ledgerId,
     now: shared.clock.now,
     newId: newUUIDv7,
+    workspaceStagingRoot: () => ensureManagedSubdir(dataLayout().root, "workspaces", "v2"),
     prepareContainerPi: prepareContainerPiSetup,
   });
   const workbench = new WorkbenchQueries({ ctx: context, router: runtimeRouter, ledgerId });

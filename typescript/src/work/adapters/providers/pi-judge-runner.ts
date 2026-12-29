@@ -19,12 +19,12 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, platform, tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { dataLayout } from "../../../data-layout.js";
+import { canonicalizeManagedRoot, dataLayout } from "../../../data-layout.js";
 import { flockSync, lockContended } from "../../../native-binding.js";
-import { privateDirectory } from "../../../runtime-files.js";
+import { ensureManagedSubdir, privateDirectory } from "../../../runtime-files.js";
 import type {
   IsolationLevel,
   MaterialRepository,
@@ -95,8 +95,10 @@ export interface PiJudgeRunnerOptions {
     owner: { ledgerId: string; sandboxId: string },
     runtimeBackend?: RuntimeBackend,
   ) => Promise<boolean>;
-  /** Optional directory for cross-process liveness locks (defaults to `<dataLayout().runtime>/pi-judge-locks`). */
+  /** Optional directory for cross-process liveness locks (defaults to `<dataRoot>/runtime/pi-judge-locks`). */
   readonly lockDir?: string;
+  /** Optional base directory for container-mounted judge/checks staging trees (defaults to `<dataRoot>/cache/pi-judge`). */
+  readonly stagingDir?: string;
   /** Optional extra environment variables passed into text-no-tools or container executions. */
   readonly env?: Record<string, string>;
   /** Optional explicit path to pure-JS Pi CLI bundle (overrides GROUNDS_PI_CLI / bundled lookup). */
@@ -412,21 +414,20 @@ function materializeFiles(root: string, entries: readonly PiJudgeFileEntry[], la
   }
 }
 
-function stagingBaseDir(): string {
-  // On macOS, Colima/Docker and Microsandbox mount paths under $HOME reliably.
-  if (platform() === "darwin") {
-    const base = join(homedir(), ".cache", "grounds-pi-judge");
-    mkdirSync(base, { recursive: true });
-    return base;
+function stagingBaseDir(override?: string): string {
+  if (override !== undefined) {
+    return privateDirectory(canonicalizeManagedRoot(override));
   }
-  return tmpdir();
+  return ensureManagedSubdir(dataLayout().root, "cache", "pi-judge");
 }
 
 export class PiJudgeRunner implements PiJudgePort {
   constructor(private readonly options: PiJudgeRunnerOptions = {}) {}
 
   tryAcquireLock(gradingId: string): PiJudgeLockHandle | null {
-    const dir = privateDirectory(this.options.lockDir ?? join(dataLayout().runtime, "pi-judge-locks"));
+    const dir = this.options.lockDir !== undefined
+      ? privateDirectory(canonicalizeManagedRoot(this.options.lockDir))
+      : ensureManagedSubdir(dataLayout().root, "runtime", "pi-judge-locks");
     const lockPath = join(dir, createHash("sha256").update(gradingId).digest("hex") + ".lock");
     const fd = openSync(lockPath, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
     try {
@@ -582,7 +583,7 @@ export class PiJudgeRunner implements PiJudgePort {
       throw abortError(signal, "pi container-readonly judge");
     }
 
-    const staging = mkdtempSync(join(stagingBaseDir(), "judge-"));
+    const staging = mkdtempSync(join(stagingBaseDir(this.options.stagingDir), "judge-"));
     const deliveryDir = join(staging, "delivery");
     const graderDir = join(staging, "grader");
     const sandboxId = request.sandboxId ?? `pi-judge-${request.gradingId}`;
@@ -866,7 +867,7 @@ export class PiJudgeRunner implements PiJudgePort {
       };
     }
 
-    const staging = mkdtempSync(join(stagingBaseDir(), "checks-"));
+    const staging = mkdtempSync(join(stagingBaseDir(this.options.stagingDir), "checks-"));
     const workspaceDir = join(staging, "workspace");
     const artifactsDir = join(staging, "artifacts");
     const materialsDir = join(staging, "materials");

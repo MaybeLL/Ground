@@ -13,7 +13,20 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, before, test } from "node:test";
+
+let prevReviewDataHome: string | undefined;
+let isolatedReviewDataHome: string | undefined;
+before(() => {
+  prevReviewDataHome = process.env.GROUNDS_DATA_HOME;
+  isolatedReviewDataHome = mkdtempSync(join(tmpdir(), "grounds-review-reg-home-"));
+  process.env.GROUNDS_DATA_HOME = isolatedReviewDataHome;
+});
+after(() => {
+  if (prevReviewDataHome === undefined) delete process.env.GROUNDS_DATA_HOME;
+  else process.env.GROUNDS_DATA_HOME = prevReviewDataHome;
+  if (isolatedReviewDataHome) rmSync(isolatedReviewDataHome, { recursive: true, force: true });
+});
 import {
   acceptExecution,
   attachSandbox,
@@ -516,6 +529,7 @@ test("SandboxV2TaskRunner passes codex prompt via stdin (never as extra position
       ledgerId: async () => "l-cx",
       now,
       newId,
+      workspaceStagingRoot: () => dir,
       commandOverride: ({ defaultArgv }) => {
         capturedDefaultArgv = defaultArgv;
         // Read the entire prompt from stdin and emit a valid Codex JSONL response containing the task summary!
