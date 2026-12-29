@@ -5,12 +5,25 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, before, test } from "node:test";
 import type { OciEnvironmentContent } from "../src/work/domain/index.js";
 import type { JobLaunchSpec, LogChunk, RuntimeOwner, SandboxLaunchSpec } from "../src/work/ports/index.js";
 import { decodeReceipt, GitTagArchive } from "../src/work/adapters/git/tag-archive.js";
 import { PiJudgeRunner } from "../src/work/adapters/providers/pi-judge-runner.js";
 import { MemorySandboxRuntimeV2 } from "./helpers/memory-sandbox-runtime-v2.js";
+
+let prevDataHome: string | undefined;
+let isolatedDataHome: string | undefined;
+before(() => {
+  prevDataHome = process.env.GROUNDS_DATA_HOME;
+  isolatedDataHome = mkdtempSync(join(tmpdir(), "grounds-gate-checks-home-"));
+  process.env.GROUNDS_DATA_HOME = isolatedDataHome;
+});
+after(() => {
+  if (prevDataHome === undefined) delete process.env.GROUNDS_DATA_HOME;
+  else process.env.GROUNDS_DATA_HOME = prevDataHome;
+  if (isolatedDataHome) rmSync(isolatedDataHome, { recursive: true, force: true });
+});
 
 const BASE_ENV_WITH_SECRETS: OciEnvironmentContent = {
   format: "grounds.oci/v1",

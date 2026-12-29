@@ -4,8 +4,8 @@ import { existsSync,readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostProcessIdentity } from "./env-process.js";
-import { dataLayout } from "./data-layout.js";
-import { atomicPrivateWrite, privateDirectory, removePrivateFile, safeRead, withRuntimeLock } from "./runtime-files.js";
+import { canonicalizeManagedRoot, dataLayout } from "./data-layout.js";
+import { atomicPrivateWrite, ensureManagedSubdir, privateDirectory, removePrivateFile, safeRead, withRuntimeLock } from "./runtime-files.js";
 
 export type HostJob = {kind?: "test-grading" | "agent-grading" | "experiment"; config: string; ledgerId: string; runId: string; executionId: string; allowStart: boolean};
 export const managedId = /^[a-f0-9-]{36}$/;
@@ -13,12 +13,13 @@ export const managedId = /^[a-f0-9-]{36}$/;
 export function publishedHostEntries(directory:string) {
   return readdirSync(directory).filter(name=>!(name.startsWith(".") && managedId.test(name.slice(1))));
 }
-export const queueRoot = () => privateDirectory(join(dataLayout().runtime, "managed-host"));
+const queuePath = () => join(canonicalizeManagedRoot(dataLayout().root), "runtime", "managed-host");
+export const queueRoot = () => ensureManagedSubdir(dataLayout().root, "runtime", "managed-host");
 export const hostDirectory = (name: string) => privateDirectory(join(queueRoot(), name));
 
 /** The host shares one admission limit across all ledgers in this Grounds data home. */
 export function managedAgentCapacity():number {
-  const path=join(dataLayout().runtime,"managed-host","agent-capacity");
+  const path=join(queuePath(),"agent-capacity");
   if (!existsSync(path)) return 20;
   const capacity=Number(safeRead(path,64).toString());
   if (!Number.isSafeInteger(capacity) || capacity<1) throw new Error("invalid managed Agent capacity");
@@ -36,7 +37,7 @@ export function usesAgentSlot(ticket:{name?:string;kind?:HostJob["kind"]|"worker
   const name=ticket.name ?? "";
   const [id,operation]=name.split(".");
   if (!id || !operation || !managedId.test(id) || !managedId.test(operation) || name!==id+"."+operation) return true;
-  const path=join(dataLayout().runtime,"managed-host","requests",name);
+  const path=join(queuePath(),"requests",name);
   if (!existsSync(path)) return true;
   try {
     const request=JSON.parse(safeRead(path,32768).toString()) as HostJob|null;
@@ -49,9 +50,12 @@ export async function launchManaged(entry: "host" | "job", args: string[] = []) 
   const source = import.meta.url.endsWith(".ts");
   const file = "./managed-" + entry + "-main." + (source ? "ts" : "js");
   const worker = fileURLToPath(new URL(file, import.meta.url));
-  // The scheduler only grants local slots. Only the job runner inherits
-  // the admitting CLI's database, provider and Docker environment.
-  const env = entry === "host" ? {PATH: process.env.PATH, GROUNDS_DATA_HOME: dataLayout().root} : process.env;
+  // The scheduler only grants local slots. The job runner inherits the
+  // admitting CLI's database, provider and Docker environment while pinning
+  // GROUNDS_DATA_HOME to the resolved data root (including `--data-home`).
+  const env = entry === "host"
+    ? { PATH: process.env.PATH, GROUNDS_DATA_HOME: dataLayout().root }
+    : { ...process.env, GROUNDS_DATA_HOME: dataLayout().root };
   const child = spawn(process.execPath, [...(source ? ["--import", "tsx"] : []), worker, ...args], {
     detached: true, stdio: "ignore", env,
   });
@@ -73,7 +77,7 @@ function localRecord(path:string,maximum=4096): Record<string,unknown> | undefin
 }
 
 export function managedActivityLive(id:string) {
-  const root = join(dataLayout().runtime,"managed-host");
+  const root = queuePath();
   return ["waiting","slots"].some(dir=>{
     const owner = localRecord(join(root,dir,id));
     return typeof owner?.pid === "number" && typeof owner.birth === "string" && hostProcessIdentity(owner.pid) === owner.birth;
@@ -83,7 +87,7 @@ export function managedActivityLive(id:string) {
 /** A published start can precede both the child PID receipt and admission.
  * Absence of a live owner alone does not revoke that request. */
 function pendingController(id:string,ledgerId:string) {
-  const root=join(dataLayout().runtime,"managed-host"),requests=join(root,"requests");
+  const root=queuePath(),requests=join(root,"requests");
   if (!existsSync(requests)) return;
   let unconfirmed=false;
   for (const name of publishedHostEntries(requests)) {
@@ -110,7 +114,7 @@ function liveTicket(root:string,directory:string,id:string,ledgerId:string) {
  * starting a scheduler, issuing commands or modifying the ledger. */
 export function batchHostObservation(id:string,ledgerId:string,saved?:{state?:string}) {
   if (!managedId.test(id) || saved?.state === "terminal") return;
-  const root = join(dataLayout().runtime,"managed-host");
+  const root = queuePath();
   if (liveTicket(root,"batches",id,ledgerId)) return saved?.state==="running" ? undefined : {state:"running",detail:"a batch controller is active"};
   const pending=pendingController(id,ledgerId);
   if (pending) return pending;
@@ -127,7 +131,7 @@ export function batchHostObservation(id:string,ledgerId:string,saved?:{state?:st
 export const batchNotificationId = (action:string,id:string) => operation("experiment-host",action,id);
 
 export function managedRequestRunning(executionId:string,operationId:string) {
-  const path = join(dataLayout().runtime,"managed-host","requests",executionId + "." + operationId + ".owner");
+  const path = join(queuePath(),"requests",executionId + "." + operationId + ".owner");
   if (!existsSync(path)) return false;
   const owner = JSON.parse(safeRead(path,2048).toString());
   return hostProcessIdentity(owner.pid) === owner.birth;
@@ -160,7 +164,7 @@ export async function notifyManaged(job: HostJob, operationId: string) {
 /** A status query can wake a scheduler lost across a host restart. All
  * orphan reconciliation uses observation authority. */
 export async function observeManagedHost(executionId: string, ledgerId: string,saved?:{state?:string}) {
-  const root = join(dataLayout().runtime, "managed-host");
+  const root = queuePath();
   if (!managedId.test(executionId) || saved?.state==="terminal") return;
   const active=["waiting","slots"].some(directory=>liveTicket(root,directory,executionId,ledgerId));
   const pending=active ? (saved?.state==="running" ? undefined : {state:"starting",detail:"a local controller is active"}) : pendingController(executionId,ledgerId);

@@ -21,7 +21,27 @@ export function dataRoot(override?: string, cwd = process.cwd()): string {
     if (!selected.trim()) throw validation("data-root", "must not be empty");
     return resolve(cwd, selected);
   }
-  return join(homedir(), ".grounds");
+  return join(homedir(), "grounds");
+}
+
+/**
+ * Normalize recognized OS system root aliases (macOS `/tmp` -> `/private/tmp`,
+ * `/var` -> `/private/var`) without calling `realpathSync` on the root itself or
+ * arbitrary user ancestors, so user-created symlinks at or below `root` are
+ * never silently followed.
+ */
+export function canonicalizeManagedRoot(root: string): string {
+  if (!isAbsolute(root)) throw validation("data-root", "must be an absolute path");
+  const normalized = resolve(root);
+  if (process.platform === "darwin") {
+    if (normalized === "/tmp" || normalized.startsWith("/tmp/")) {
+      return `/private${normalized}`;
+    }
+    if (normalized === "/var" || normalized.startsWith("/var/")) {
+      return `/private${normalized}`;
+    }
+  }
+  return normalized;
 }
 
 export interface DataLayout {
@@ -40,7 +60,7 @@ export function dataLayout(root = dataRoot()): DataLayout {
     root, config: join(root, "config.yaml"), database: join(root, "grounds.db"),
     workspaces: join(root, "workspaces"),
     runtime: join(root, "runtime"), cache: join(root, "cache"),
-    directoryRegistry: join(homedir(), ".grounds", "directory-registry"),
+    directoryRegistry: join(homedir(), "grounds", "directory-registry"),
   };
 }
 

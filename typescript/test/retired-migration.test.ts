@@ -52,6 +52,7 @@ test("fresh initialization ignores historical locations and leaves every histori
     join(repository, ".patchledger", "devruns", "record.json"),
     join(repository, ".grounds", "deliveries", "record.json"),
     join(directory, ".grounds", "directory-registry", "migration-active.json"),
+    join(directory, "grounds", "directory-registry", "migration-active.json"),
     join(root, "migration", "old", "journal.json"),
   ];
   for (const path of paths) {

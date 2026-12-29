@@ -223,7 +223,7 @@ test("P2 UX: grade record preserves 5-stage ADR 0004 trail, --json keeps stderr 
   const scoped = withDataRoot(customRoot, () => ({ root: dataRoot(), layout: dataLayout() }));
   assert.equal(scoped.root, customRoot);
   assert.equal(scoped.layout.workspaces, join(customRoot, "workspaces"));
-  assert.equal(scoped.layout.directoryRegistry, join(homedir(), ".grounds", "directory-registry"));
+  assert.equal(scoped.layout.directoryRegistry, join(homedir(), "grounds", "directory-registry"));
 
   // 2. --json mode writes zero stderr noise on business writes; human mode prints operation_id on stderr
   const tmpDir = mkdtempSync(join(tmpdir(), "grounds-p2-ux-"));

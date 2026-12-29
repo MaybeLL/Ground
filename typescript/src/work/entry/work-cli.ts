@@ -424,7 +424,7 @@ async function work(args: ParsedArgs, action: string, app: WorkApplication, deps
     }
     case "environment": return unwrap(await app.environments.show(need(args,"environment"), integer(args,"revision")));
     case "start-run": {
-      const options=["task","mode","agent","agent-revision","repo","environment-revision","revision-id","refines","sandbox","retention","operation-id","cwd","json","config"];
+      const options=["task","mode","agent","agent-revision","repo","environment-revision","revision-id","refines","sandbox","retention","operation-id","cwd","json","config","data-home"];
       for (const key of Object.keys(args.values)) if (!options.includes(key)) throw validation(key,"unknown option for work start-run");
       if (args.positionals.length!==2) throw validation("arguments","unexpected positional argument for work start-run");
       const retention=raw(args,"retention")===undefined ? "keep" : need(args,"retention");

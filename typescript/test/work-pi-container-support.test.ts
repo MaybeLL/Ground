@@ -145,7 +145,7 @@ test("prepareContainerPiSetup mounts bundle RO + sanitized agent dir RW, rewrite
         networkMode: "default",
         baseArgv: ["pi", "--mode", "json", "--print", "hello"],
       },
-      { hostAgentDir: fakeAgentDir, hostEnv: {}, overrideBundlePath: fakeCli },
+      { hostAgentDir: fakeAgentDir, hostEnv: {}, overrideBundlePath: fakeCli, stagingDir: join(dir, "pi-agent") },
     );
 
     assert.equal(prep.allowHostLoopback, true);
@@ -170,6 +170,7 @@ test("prepareContainerPiSetup mounts bundle RO + sanitized agent dir RW, rewrite
 
 test("SandboxV2TaskRunner wires prepareContainerPi into ensureUp/startJob and reports missing binary cleanly", async () => {
   const fixture = await openLedger("sqlite");
+  const wsRoot = mkdtempSync(join(tmpdir(), "grounds-pi-v2ws-"));
   try {
     const units = new SqlWorkUnitOfWork(fixture.store);
     const app = composeWork(fixture.store);
@@ -202,6 +203,7 @@ test("SandboxV2TaskRunner wires prepareContainerPi into ensureUp/startJob and re
       ledgerId,
       now: () => "2026-12-17T00:00:00.000Z",
       newId: () => `id-${Math.random().toString(36).slice(2, 10)}`,
+      workspaceStagingRoot: () => wsRoot,
       prepareContainerPi: input => ({
         mounts: [{ hostPath: "/tmp", guestPath: "/grounds-pi", mode: "ro" }],
         env: { PI_CODING_AGENT_DIR: "/grounds-pi-agent" },
@@ -248,5 +250,6 @@ test("SandboxV2TaskRunner wires prepareContainerPi into ensureUp/startJob and re
     void hash;
   } finally {
     await fixture.close();
+    rmSync(wsRoot, { recursive: true, force: true });
   }
 });

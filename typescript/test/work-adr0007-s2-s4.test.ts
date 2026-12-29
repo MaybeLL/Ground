@@ -3,7 +3,20 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, before, test } from "node:test";
+
+let prevS2DataHome: string | undefined;
+let isolatedS2DataHome: string | undefined;
+before(() => {
+  prevS2DataHome = process.env.GROUNDS_DATA_HOME;
+  isolatedS2DataHome = mkdtempSync(join(tmpdir(), "grounds-s2s4-home-"));
+  process.env.GROUNDS_DATA_HOME = isolatedS2DataHome;
+});
+after(() => {
+  if (prevS2DataHome === undefined) delete process.env.GROUNDS_DATA_HOME;
+  else process.env.GROUNDS_DATA_HOME = prevS2DataHome;
+  if (isolatedS2DataHome) rmSync(isolatedS2DataHome, { recursive: true, force: true });
+});
 import {
   HostRuntimeAdapter,
   MicrosandboxAdapter,
@@ -81,6 +94,7 @@ test("grounds work quick-run --host runs end-to-end on HostRuntimeAdapter and st
       ledgerId: async () => (await store.inspect()).database_id,
       now: () => new Date().toISOString(),
       newId: () => `id-${Math.random().toString(36).slice(2, 10)}`,
+      workspaceStagingRoot: () => dir,
       commandOverride: () => [process.execPath, fakeWorker],
     });
 
@@ -306,6 +320,7 @@ test("SandboxV2TaskRunner + bundled Pi Judge read-only mount run end-to-end on r
       ledgerId: async () => (await store.inspect()).database_id,
       now: () => new Date().toISOString(),
       newId: () => `msb-${Math.random().toString(36).slice(2, 10)}`,
+      workspaceStagingRoot: () => dir,
       commandOverride: () => ["node", "-e", workerScript],
     });
 
@@ -407,6 +422,8 @@ test("SandboxV2TaskRunner + bundled Pi Judge read-only mount run end-to-end on r
 
     const runner = new PiJudgeRunner({
       bundledPiCliPath: fakeBundle,
+      stagingDir: join(dir, "pi-judge"),
+      lockDir: join(dir, "pi-judge-locks"),
       selectRuntime: async env => {
         const sel = await app.runtimeRouter!.select({ environment: env, policy: "microsandbox" });
         if (!sel.ok) throw new Error(sel.error.message);
@@ -535,6 +552,7 @@ test("SandboxV2TaskRunner runs a real coding task inside Microsandbox microVM an
       ledgerId: async () => (await store.inspect()).database_id,
       now: () => new Date().toISOString(),
       newId: () => `cd-${Math.random().toString(36).slice(2, 10)}`,
+      workspaceStagingRoot: () => dir,
       commandOverride: () => [process.execPath, coderScript],
     });
 

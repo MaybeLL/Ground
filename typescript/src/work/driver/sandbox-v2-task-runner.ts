@@ -4,8 +4,7 @@
 // legacy DevcontainerRuntime.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { homedir, platform, tmpdir } from "node:os";
+import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
@@ -51,6 +50,8 @@ export interface SandboxV2TaskRunnerDeps {
   readonly ledgerId: () => Promise<string>;
   readonly now: () => string;
   readonly newId: () => string;
+  /** Required provider for the managed v2 workspace staging root directory. */
+  readonly workspaceStagingRoot: () => string;
   /** Optional secret resolver (defaults to reading declared slot envVar from process.env in memory only). */
   readonly resolveSecret?: (envVar: string) => string | undefined;
   /** Optional command override (useful for tests or custom provider binaries). */
@@ -83,15 +84,6 @@ function bytesBlobSource(bytes: Buffer): BlobSource {
     byteLength: bytes.byteLength,
     async *open() { yield bytes; },
   };
-}
-
-function stagingRoot(): string {
-  if (platform() === "darwin") {
-    const dir = join(homedir(), ".cache", "grounds-v2-workspaces");
-    mkdirSync(dir, { recursive: true });
-    return dir;
-  }
-  return tmpdir();
 }
 
 function buildWorkerPrompt(ctx: ManagedContext): string {
@@ -260,25 +252,7 @@ export class SandboxV2TaskRunner {
     const ledgerId = await this.deps.ledgerId();
     const descriptor = await selected.runtime.describe();
     const ownsTempWorkspace = !input.workspaceHostDir;
-    const workspaceDir = input.workspaceHostDir ?? mkdtempSync(join(stagingRoot(), "run-"));
-
-    // For coding tasks, clone a self-contained Git checkout at the frozen baseline
-    // so `/workspace/.git` works identically inside microVMs, Docker containers, and host.
-    if (ctx.task.kind === "coding" && ownsTempWorkspace) {
-      const baseline = ctx.job.baseline ?? ctx.baseline;
-      if (!baseline || !ctx.job.repositoryPath) {
-        rmSync(workspaceDir, { recursive: true, force: true });
-        return fail("conflict", "managed coding run is missing repositoryPath or baseline commit");
-      }
-      // Remove empty temp dir so git clone can populate it cleanly
-      rmSync(workspaceDir, { recursive: true, force: true });
-      try {
-        await prepareCodingClone(ctx.job.repositoryPath, baseline, workspaceDir);
-      } catch (err) {
-        rmSync(workspaceDir, { recursive: true, force: true });
-        return fail("unavailable", `failed to prepare coding workspace clone: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
+    const workspaceDir = input.workspaceHostDir ?? mkdtempSync(join(this.deps.workspaceStagingRoot(), "run-"));
 
     // 1. Provision Sandbox aggregate + start runtime instance
     let sandboxId = ctx.sandbox?.id;
@@ -292,27 +266,43 @@ export class SandboxV2TaskRunner {
       : [...provider.command(ctx.agent.model)];
 
     let piPrep: ContainerPiPrepResult | undefined;
-    if (
-      ctx.agent.provider === "pi" &&
-      selected.backend !== "host" &&
-      !this.deps.commandOverride &&
-      this.deps.prepareContainerPi &&
-      environment.format === "grounds.oci/v1"
-    ) {
-      piPrep = this.deps.prepareContainerPi({
-        backend: selected.backend,
-        image: environment.image,
-        networkMode: environment.network.mode,
-        baseArgv: defaultArgv,
-        existingSecretEnvVars: new Set(secrets.map(s => s.slot.envVar)),
-      });
-    }
-
-    const effectiveSecrets: ResolvedSecret[] = [...secrets, ...(piPrep?.secrets ?? [])];
-    const effectiveEnv: Record<string, string> = { ...(piPrep?.env ?? {}), ...(input.extraEnv ?? {}) };
-    const hasEffectiveEnv = Object.keys(effectiveEnv).length > 0;
 
     try {
+      // For coding tasks, clone a self-contained Git checkout at the frozen baseline
+      // so `/workspace/.git` works identically inside microVMs, Docker containers, and host.
+      if (ctx.task.kind === "coding" && ownsTempWorkspace) {
+        const baseline = ctx.job.baseline ?? ctx.baseline;
+        if (!baseline || !ctx.job.repositoryPath) {
+          return fail("conflict", "managed coding run is missing repositoryPath or baseline commit");
+        }
+        // Remove empty temp dir so git clone can populate it cleanly
+        rmSync(workspaceDir, { recursive: true, force: true });
+        try {
+          await prepareCodingClone(ctx.job.repositoryPath, baseline, workspaceDir);
+        } catch (err) {
+          return fail("unavailable", `failed to prepare coding workspace clone: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+
+      if (
+        ctx.agent.provider === "pi" &&
+        selected.backend !== "host" &&
+        !this.deps.commandOverride &&
+        this.deps.prepareContainerPi &&
+        environment.format === "grounds.oci/v1"
+      ) {
+        piPrep = this.deps.prepareContainerPi({
+          backend: selected.backend,
+          image: environment.image,
+          networkMode: environment.network.mode,
+          baseArgv: defaultArgv,
+          existingSecretEnvVars: new Set(secrets.map(s => s.slot.envVar)),
+        });
+      }
+
+      const effectiveSecrets: ResolvedSecret[] = [...secrets, ...(piPrep?.secrets ?? [])];
+      const effectiveEnv: Record<string, string> = { ...(piPrep?.env ?? {}), ...(input.extraEnv ?? {}) };
+      const hasEffectiveEnv = Object.keys(effectiveEnv).length > 0;
       if (!sandboxId) {
         sandboxId = this.deps.newId();
         const at = this.deps.now();

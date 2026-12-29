@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { SandboxRuntimeError, type RuntimeOwner, type SandboxLaunchSpec, type SandboxRuntimeV2 } from "../../src/work/ports/index.js";
@@ -14,7 +14,7 @@ export interface ContractSuiteHooks {
 }
 
 function makeTempMounts(): { root: string; rwDir: string; roDir: string; cleanup(): void } {
-  const baseDir = process.env.GROUNDS_TEST_CONTAINER_ROOT ?? (process.platform === "darwin" ? join(homedir(), ".cache", "grounds-rt-contract") : tmpdir());
+  const baseDir = process.env.GROUNDS_TEST_CONTAINER_ROOT ?? tmpdir();
   mkdirSync(baseDir, { recursive: true });
   const root = mkdtempSync(join(baseDir, "case-"));
   const rwDir = join(root, "rw");

@@ -3,7 +3,20 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, before, test } from "node:test";
+
+let prevM2cDataHome: string | undefined;
+let isolatedM2cDataHome: string | undefined;
+before(() => {
+  prevM2cDataHome = process.env.GROUNDS_DATA_HOME;
+  isolatedM2cDataHome = mkdtempSync(join(tmpdir(), "grounds-m2c-home-"));
+  process.env.GROUNDS_DATA_HOME = isolatedM2cDataHome;
+});
+after(() => {
+  if (prevM2cDataHome === undefined) delete process.env.GROUNDS_DATA_HOME;
+  else process.env.GROUNDS_DATA_HOME = prevM2cDataHome;
+  if (isolatedM2cDataHome) rmSync(isolatedM2cDataHome, { recursive: true, force: true });
+});
 import {
   beginIntervention,
   createTaskRun,
@@ -346,7 +359,9 @@ test("container-readonly PiJudgeRunner enforces read-only mounts inside a real M
     "console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', model: 'microvm-judge-1', content: [{ type: 'text', text: verdict }], usage: { input: 512, output: 64, totalTokens: 576 } } }));",
   ].join(" ");
 
+  const stagingDir = mkdtempSync(join(tmpdir(), "grounds-m2c-judge-"));
   const runner = new PiJudgeRunner({
+    stagingDir,
     selectRuntime: async (_env: OciEnvironmentContent) => ({
       backend: "microsandbox",
       isolation: "microvm",
@@ -371,5 +386,6 @@ test("container-readonly PiJudgeRunner enforces read-only mounts inside a real M
     assert.equal(res.value.judgeMetadata.metrics?.totalTokens, 576);
   } finally {
     await env.cleanup();
+    rmSync(stagingDir, { recursive: true, force: true });
   }
 });
